@@ -18,6 +18,7 @@ export default function ViagemAtualCard({
   onSelectViagem,
   onOpenTripDetails,
   viagensIniciais,
+  cardSpacing = 0,
 }) {
   const viagensFornecidas = Array.isArray(viagensIniciais);
   const [viagens, setViagens] = useState(viagensFornecidas ? viagensIniciais : []);
@@ -172,6 +173,7 @@ export default function ViagemAtualCard({
               style={[
                 styles.card,
                 { width: CARD_WIDTH },
+                cardSpacing > 0 && { marginRight: cardSpacing },
                 isSelected && styles.cardSelected
               ]}
             >

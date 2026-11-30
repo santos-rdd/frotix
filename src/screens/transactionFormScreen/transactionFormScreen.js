@@ -29,6 +29,7 @@ import {
   atualizarCacheRotas,
 } from '../../services/localDataService.js';
 import { obterUsuarioLogado } from '../../services/api.js';
+import { validarLancamentoFinanceiro } from '../../services/transactionValidation.js';
 
 function prepararViagensPermitidas(rotas, usuarioId, perfil) {
   const unicas = new Map();
@@ -316,17 +317,9 @@ export default function TransactionFormScreen({ route, navigation }) {
 
   const handleFinalSubmit = async () => {
     if (enviando) return;
-    if (!formData.descricao.trim()) {
-      Alert.alert('Campo obrigatório', 'Informe a descrição.');
-      return;
-    }
-    const valor = parseFloat(String(formData.valorParcela).replace(',', '.'));
-    if (!(valor > 0)) {
-      Alert.alert('Valor inválido', 'Informe um valor maior que zero.');
-      return;
-    }
-    if (actionType === 'divida' && !(parseInt(formData.quantidadeParcelas, 10) >= 2)) {
-      Alert.alert('Parcelas', 'Uma dívida precisa ter pelo menos 2 parcelas. Para pagamento único, registre uma saída.');
+    const validacao = validarLancamentoFinanceiro(formData, actionType);
+    if (validacao) {
+      Alert.alert(validacao.titulo, validacao.mensagem);
       return;
     }
 
@@ -445,6 +438,12 @@ export default function TransactionFormScreen({ route, navigation }) {
   };
 
   const handleMainAction = () => {
+    const validacao = validarLancamentoFinanceiro(formData, actionType);
+    if (validacao) {
+      Alert.alert(validacao.titulo, validacao.mensagem);
+      return;
+    }
+
     if (actionType === 'divida') {
       handleFinalSubmit();
       return;

@@ -24,6 +24,7 @@ import { obterUsuarioLogado } from '../../services/api.js';
 import { sincronizarPosicoesGpsDaViagem } from '../../services/rastreamentoGpsService.js';
 import useDados from '../../hooks/useDados.js';
 import EstadoDados from '../../components/estadoDados/estadoDados.js';
+import { validarHodometroFinal } from '../../services/odometerValidation.js';
 
 const carregarTudo = async ({ modoMotorista, usuarioId } = {}) => {
   const uLogado = await obterUsuarioLogado();
@@ -188,8 +189,11 @@ export default function Viagens({ navigation, route }) {
   const fecharViagem = async (viagem) => {
     const texto = hodometrosFinais[viagem.id];
     const final = Number(texto);
-    if (!texto || !Number.isFinite(final) || final <= Number(viagem.hodometroInicial)) {
-      Alert.alert('Hodômetro final inválido', `Informe um valor maior que ${formatarKm(viagem.hodometroInicial)}.`);
+    const erroHodometro = !texto
+      ? { mensagem: `Informe um valor maior que ${formatarKm(viagem.hodometroInicial)}.` }
+      : validarHodometroFinal(viagem.hodometroInicial, final);
+    if (erroHodometro) {
+      Alert.alert('Hodômetro final inválido', erroHodometro.mensagem);
       return;
     }
     if (salvando) return;

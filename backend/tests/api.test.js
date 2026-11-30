@@ -441,9 +441,21 @@ test('motorista não vê números da empresa nem usuários', async () => {
   assert.equal((await chamar('POST', '/frota/veiculos', { token: T.motorista1, corpo: {} })).status, 403);
 });
 
-test('gerenciamento de usuários é exclusivo do Admin (Financeiro e Motorista bloqueados)', async () => {
-  assert.equal((await chamar('GET', '/usuarios', { token: T.motorista1 })).status, 403);
-  assert.equal((await chamar('GET', '/usuarios', { token: T.financeiro })).status, 403);
+test('gerenciamento de usuários é exclusivo do Admin', async () => {
+  for (const tokenBloqueado of [T.financeiro, T.gestor, T.motorista1]) {
+    assert.equal((await chamar('GET', '/usuarios', { token: tokenBloqueado })).status, 403);
+    assert.equal((await chamar('POST', '/usuarios/google', {
+      token: tokenBloqueado,
+      corpo: {},
+    })).status, 403);
+    assert.equal((await chamar('PUT', `/usuarios/${MOTORISTA_2}`, {
+      token: tokenBloqueado,
+      corpo: {},
+    })).status, 403);
+    assert.equal((await chamar('DELETE', `/usuarios/${MOTORISTA_2}`, {
+      token: tokenBloqueado,
+    })).status, 403);
+  }
   const r = await chamar('GET', '/usuarios', { token: T.admin });
   assert.equal(r.status, 200);
   assert.ok(r.json.usuarios.every((u) => u.ativo));

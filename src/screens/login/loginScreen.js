@@ -131,8 +131,6 @@ export default function LoginScreen({ navigation }) {
   
 const logIn = async (idToken, googleData) => {
     try {
-        console.log('Enviando autenticação Google para:', `${API_URL}/auth/login-google`);
-
         const response = await fetch(`${API_URL}/auth/login-google`, {
             method: 'POST',
 
@@ -148,7 +146,6 @@ const logIn = async (idToken, googleData) => {
         const data = await response.json();
 
         if (response.ok) {
-            console.log('Login Google autorizado!', data.usuario);
             await finalizarLogin(data, {
                 params: {
                     auth: {
@@ -159,8 +156,6 @@ const logIn = async (idToken, googleData) => {
             });
 
         } else {
-            console.log('Acesso negado:', data.erro);
-
             Alert.alert(
                 'Acesso Negado',
                 data.erro || 'Não foi possível autenticar com o Google.'
@@ -168,8 +163,6 @@ const logIn = async (idToken, googleData) => {
         }
 
     } catch (error) {
-        console.error('Erro de conexão com o servidor:', error);
-
         Alert.alert(
             'Erro de Conexão',
             `Não foi possível conectar em ${API_URL}. Verifique o servidor.`
@@ -187,9 +180,7 @@ async function singIn() {
 
         try {
             await GoogleSignin.signOut();
-        } catch (error) {
-            console.log('Nenhuma sessão anterior para limpar.');
-        }
+        } catch {}
 
         const response = await GoogleSignin.signIn();
 
@@ -207,20 +198,11 @@ async function singIn() {
                 return;
             }
 
-            console.log('Conta Google selecionada:', googleData.user.email);
-
             await logIn(idToken, googleData);
 
-        } else {
-            console.log('Login Google cancelado pelo usuário.');
         }
 
     } catch (err) {
-        console.log(
-            'Erro completo no login:',
-            JSON.stringify(err, null, 2)
-        );
-
         Alert.alert(
             'Erro',
             `Falha na autenticação com o Google: ${err.message || err}`
@@ -250,7 +232,6 @@ async function singIn() {
       const data = await response.json();
 
       if (response.ok) {
-          console.log('Login por email autorizado!', data.usuario);
           await finalizarLogin(data, {
               salvarSenha: rememberMe,
               limparSenhaSalva: !rememberMe,
@@ -280,7 +261,7 @@ async function singIn() {
 
         <View style={styles.headerContainer}>
           <Text style={styles.title}>
-            Log in no Froti<Text style={styles.titleX}>X</Text>
+            Login no Froti<Text style={styles.titleX}>x</Text>
           </Text>
           <Text style={styles.subtitle}>
             Bem-Vindo! Acesse usando seu cadastro{'\n'}ou vincule seu email para prosseguir

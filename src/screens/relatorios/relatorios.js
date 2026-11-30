@@ -11,6 +11,7 @@ import BottomNavigation from '../../components/bottomNavigation/bottomNavigation
 import { colors } from '../../constants/theme.js';
 import { STATUS_ROTA, formatarKm, formatarMoeda } from '../../constants/frota.js';
 import { relatorio as buscarRelatorio } from '../../services/frotix.js';
+import { gerarCsv, gerarHtml } from '../../services/relatorioExport.js';
 import useDados from '../../hooks/useDados.js';
 import EstadoDados from '../../components/estadoDados/estadoDados.js';
 
@@ -32,94 +33,6 @@ const completarStatus = (porStatus) =>
 
 
 const nomeArquivo = (extensao) => `relatorio-frotix-${new Date().toISOString().slice(0, 10)}.${extensao}`;
-
-
-function gerarHtml(rel, periodoLabel) {
-  const linhasRotas = rel.rotasPeriodo
-    .map((r) => {
-      const gasto = r.despesas.reduce((s, d) => s + d.valor, 0);
-      return `<tr><td>${r.dataInicial || '-'}</td><td>${r.origem} → ${r.destino}</td><td>${
-        r.placa || '-'
-      }</td><td>${STATUS_ROTA[r.status].label}</td><td>${formatarMoeda(r.receita)}</td><td>${formatarMoeda(gasto)}</td></tr>`;
-    })
-    .join('');
-  const linhasRanking = rel.ranking
-    .map((v, i) => `<tr><td>${i + 1}º</td><td>${v.modelo}</td><td>${v.placa}</td><td>${formatarMoeda(v.custoKm)} / km</td></tr>`)
-    .join('');
-
-  return `
-  <html><head><meta charset="utf-8" />
-  <style>
-    body { font-family: Helvetica, Arial, sans-serif; color: #121212; padding: 24px; }
-    h1 { color: #3B56FF; margin-bottom: 4px; }
-    .sub { color: #666; margin-top: 0; }
-    .cards { display: flex; gap: 12px; margin: 16px 0; }
-    .card { flex: 1; border: 1px solid #ddd; border-radius: 8px; padding: 10px; }
-    .card b { display: block; font-size: 18px; margin-top: 4px; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; }
-    th { background: #3B56FF; color: #fff; text-align: left; padding: 6px; }
-    td { border-bottom: 1px solid #eee; padding: 6px; }
-  </style></head>
-  <body>
-    <h1>FrotiX · Relatório</h1>
-    <p class="sub">${periodoLabel} · gerado em ${new Date().toLocaleString('pt-BR')}</p>
-    <h2>Financeiro</h2>
-    <div class="cards">
-      <div class="card">Receita<b>${formatarMoeda(rel.receita)}</b></div>
-      <div class="card">Despesas<b>${formatarMoeda(rel.despesas)}</b></div>
-      <div class="card">Saldo líquido<b>${formatarMoeda(rel.saldo)}</b></div>
-      <div class="card">Margem<b>${rel.margem}%</b></div>
-    </div>
-    <p>Despesas lançadas: ${formatarMoeda(rel.despesasViagem)} · Manutenção: ${formatarMoeda(rel.custoManutencao)}</p>
-    <h2>Operacional</h2>
-    <div class="cards">
-      <div class="card">Km rodados<b>${formatarKm(rel.kmRodados)}</b></div>
-      <div class="card">Custo por km<b>${formatarMoeda(rel.custoKm)}</b></div>
-      <div class="card">Rotas<b>${rel.rotasPeriodo.length}</b></div>
-    </div>
-    <h3>Rotas</h3>
-    <table><tr><th>Data</th><th>Rota</th><th>Placa</th><th>Status</th><th>Receita</th><th>Despesas</th></tr>${linhasRotas}</table>
-    <h3>Ranking de eficiência (custo por km)</h3>
-    <table><tr><th>#</th><th>Modelo</th><th>Placa</th><th>Custo</th></tr>${linhasRanking}</table>
-  </body></html>`;
-}
-
-
-function gerarCsv(rel, periodoLabel) {
-  const numero = (v) => Number(v).toFixed(2).replace('.', ',');
-  const linhas = [
-    ['Relatório FrotiX', periodoLabel],
-    [],
-    ['Resumo'],
-    ['Receita', numero(rel.receita)],
-    ['Despesas lançadas', numero(rel.despesasViagem)],
-    ['Manutenção', numero(rel.custoManutencao)],
-    ['Saldo líquido', numero(rel.saldo)],
-    ['Margem (%)', rel.margem],
-    ['Km rodados', rel.kmRodados],
-    ['Custo por km', numero(rel.custoKm)],
-    [],
-    ['Data', 'Origem', 'Destino', 'Placa', 'Motorista', 'Status', 'Receita', 'Despesas'],
-    ...rel.rotasPeriodo.map((r) => [
-      r.dataInicial || '',
-      r.origem,
-      r.destino,
-      r.placa || '',
-      r.motorista,
-      STATUS_ROTA[r.status].label,
-      numero(r.receita),
-      numero(r.despesas.reduce((s, d) => s + d.valor, 0)),
-    ]),
-  ];
-  const escapar = (c) => {
-    const t = String(c ?? '');
-    return /[;"\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
-  };
-  return '﻿' + linhas.map((l) => l.map(escapar).join(';')).join('\n');
-}
-
-
-
 
 
 export default function Relatorios({ navigation, route }) {

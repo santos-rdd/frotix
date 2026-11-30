@@ -7,7 +7,7 @@ export default function QuickActions({ selectedAction, onSelectAction, userRole 
     const allCards = [
         { id: 'finance', name: 'Categorias Financeiras', image: ''},
         { id: 'payment', name: 'Entradas e Saídas', image: ''},
-        { id: 'users', name: 'Gerenciador de Usuários', image: ''},
+        { id: 'users', name: 'Gerenciar usuários', image: ''},
         { id: 'rotes', name: 'Rotas', image: '' },
     ];
 

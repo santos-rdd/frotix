@@ -2,6 +2,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createClient } from '@supabase/supabase-js';
+import { obterChaveServiceRole } from './supabaseServiceRoleKey.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,11 +12,11 @@ dotenv.config({
 });
 
 const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseServiceRoleKey = obterChaveServiceRole();
 const supabaseAnonKey = process.env.SUPABASE_ANON_KEY;
 
-if (!supabaseUrl || !supabaseServiceRoleKey || !supabaseAnonKey) {
-    throw new Error('Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY e SUPABASE_ANON_KEY no backend.');
+if (!supabaseUrl || !supabaseAnonKey) {
+    throw new Error('Configure SUPABASE_URL e SUPABASE_ANON_KEY no backend.');
 }
 
 const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, {

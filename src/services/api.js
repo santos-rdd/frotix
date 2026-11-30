@@ -13,10 +13,13 @@ const OPCAO_BIOMETRIA = {
 let tokenAtual = null;
 let refreshTokenAtual = null;
 let biometriaAtiva = false;
-let biometriaTentada = false;
 let aoExpirarSessao = null;
 let logoutEmAndamento = false;
+let sessaoAutenticadaNestaExecucao = false;
+let versaoSessao = 0;
 let promessaRefresh = null;
+let versaoPromessaRefresh = null;
+let promessaBiometria = null;
 let instanciaSecureStore = null;
 let instanciaLocalAuthentication = null;
 
@@ -59,8 +62,11 @@ export async function salvarSessao(sessao) {
   if (typeof accessToken !== 'string' || !accessToken) {
     throw new Error('A resposta de autenticação não contém um access token válido.');
   }
+  versaoSessao += 1;
+  sessaoAutenticadaNestaExecucao = false;
   if (typeof sessao.refresh_token !== 'string' || !sessao.refresh_token) {
     await salvarToken(accessToken);
+    sessaoAutenticadaNestaExecucao = true;
     return;
   }
 
@@ -68,33 +74,39 @@ export async function salvarSessao(sessao) {
   tokenAtual = accessToken;
   refreshTokenAtual = sessao.refresh_token;
   biometriaAtiva = false;
-  biometriaTentada = false;
 
   await secureStore.deleteItemAsync(CHAVE_BIOMETRIA_ATIVA);
   await secureStore.deleteItemAsync(CHAVE_REFRESH_BIOMETRICO);
   await secureStore.setItemAsync(CHAVE_REFRESH_TOKEN, sessao.refresh_token);
   await secureStore.setItemAsync(CHAVE_ACCESS_TOKEN, accessToken);
+  sessaoAutenticadaNestaExecucao = true;
 }
 
-async function salvarSessaoRotacionada(sessao) {
+async function salvarSessaoRotacionada(sessao, versaoEsperada) {
   const accessToken = sessao?.access_token;
   const refreshToken = sessao?.refresh_token;
   if (typeof accessToken !== 'string' || !accessToken ||
-      typeof refreshToken !== 'string' || !refreshToken) {
+      typeof refreshToken !== 'string' || !refreshToken ||
+      versaoSessao !== versaoEsperada) {
     return false;
   }
 
-  tokenAtual = accessToken;
-  refreshTokenAtual = refreshToken;
+  const protegerBiometricamente = biometriaAtiva;
   const secureStore = await obterSecureStore();
+  if (versaoSessao !== versaoEsperada) return false;
 
-  if (biometriaAtiva) {
+  if (protegerBiometricamente) {
     await secureStore.setItemAsync(CHAVE_REFRESH_BIOMETRICO, refreshToken, OPCAO_BIOMETRIA);
+    if (versaoSessao !== versaoEsperada) return false;
     await secureStore.deleteItemAsync(CHAVE_REFRESH_TOKEN);
   } else {
     await secureStore.setItemAsync(CHAVE_REFRESH_TOKEN, refreshToken);
   }
+  if (versaoSessao !== versaoEsperada) return false;
   await secureStore.setItemAsync(CHAVE_ACCESS_TOKEN, accessToken);
+  if (versaoSessao !== versaoEsperada) return false;
+  tokenAtual = accessToken;
+  refreshTokenAtual = refreshToken;
   return true;
 }
 
@@ -116,11 +128,13 @@ async function carregarRefreshToken() {
 }
 
 export async function limparSessao() {
+  const versaoLimpeza = ++versaoSessao;
   tokenAtual = null;
   refreshTokenAtual = null;
   biometriaAtiva = false;
-  biometriaTentada = false;
+  sessaoAutenticadaNestaExecucao = false;
   const secureStore = await obterSecureStore();
+  if (versaoSessao !== versaoLimpeza) return;
   await Promise.all([
     secureStore.deleteItemAsync(CHAVE_ACCESS_TOKEN),
     secureStore.deleteItemAsync(CHAVE_REFRESH_TOKEN),
@@ -198,10 +212,11 @@ export async function habilitarBiometria(refreshToken) {
   return { status: 'enabled' };
 }
 
-async function renovarComRefreshToken(refreshToken) {
-  if (promessaRefresh) return promessaRefresh;
+async function renovarComRefreshToken(refreshToken, versaoEsperada = versaoSessao) {
+  if (versaoSessao !== versaoEsperada) return { status: 'superseded' };
+  if (promessaRefresh && versaoPromessaRefresh === versaoEsperada) return promessaRefresh;
 
-  promessaRefresh = (async () => {
+  const promessa = (async () => {
     if (logoutEmAndamento) return { status: 'logout' };
 
     let resposta;
@@ -215,18 +230,30 @@ async function renovarComRefreshToken(refreshToken) {
       return { status: 'unavailable' };
     }
 
+    if (versaoSessao !== versaoEsperada) return { status: 'superseded' };
     if (resposta.status === 401) {
       try {
         await limparSessao();
       } finally {
-        aoExpirarSessao?.();
+        if (versaoSessao === versaoEsperada + 1) aoExpirarSessao?.();
       }
-      return { status: 'invalid' };
+      return versaoSessao === versaoEsperada + 1
+        ? { status: 'invalid' }
+        : { status: 'superseded' };
     }
-    if (!resposta.ok) return { status: 'unavailable' };
+    if (!resposta.ok) {
+      return { status: 'unavailable' };
+    }
 
-    const dados = await resposta.json();
-    if (!await salvarSessaoRotacionada(dados?.sessao)) {
+    let dados;
+    try {
+      dados = await resposta.json();
+    } catch {
+      return { status: 'unavailable' };
+    }
+    if (versaoSessao !== versaoEsperada) return { status: 'superseded' };
+    if (!await salvarSessaoRotacionada(dados?.sessao, versaoEsperada)) {
+      if (versaoSessao !== versaoEsperada) return { status: 'superseded' };
       return { status: 'unavailable' };
     }
     return {
@@ -236,47 +263,79 @@ async function renovarComRefreshToken(refreshToken) {
     };
   })();
 
+  promessaRefresh = promessa;
+  versaoPromessaRefresh = versaoEsperada;
   try {
-    return await promessaRefresh;
+    return await promessa;
   } finally {
-    promessaRefresh = null;
+    if (promessaRefresh === promessa) {
+      promessaRefresh = null;
+      versaoPromessaRefresh = null;
+    }
   }
 }
 
 export async function recuperarSessaoBiometrica() {
-  if (!await biometriaConfigurada()) return { status: 'not-configured' };
-  if (biometriaTentada) return { status: 'already-attempted' };
-  biometriaTentada = true;
+  if (promessaBiometria) return promessaBiometria;
 
-  const localAuth = await obterLocalAuthentication();
-  const [hardware, cadastrada] = await Promise.all([
-    localAuth.hasHardwareAsync(),
-    localAuth.isEnrolledAsync(),
-  ]);
-  if (!hardware || !cadastrada) return { status: 'unavailable' };
+  promessaBiometria = (async () => {
+    const versaoInicio = versaoSessao;
+    if (!await biometriaConfigurada()) {
+      return versaoSessao === versaoInicio
+        ? { status: 'not-configured' }
+        : { status: 'superseded' };
+    }
 
-  let refreshToken;
+    const localAuth = await obterLocalAuthentication();
+    const [hardware, cadastrada] = await Promise.all([
+      localAuth.hasHardwareAsync(),
+      localAuth.isEnrolledAsync(),
+    ]);
+    if (versaoSessao !== versaoInicio) return { status: 'superseded' };
+    if (!hardware || !cadastrada) {
+      return { status: 'unavailable' };
+    }
+
+    let refreshToken;
+    try {
+      const secureStore = await obterSecureStore();
+      refreshToken = await secureStore.getItemAsync(CHAVE_REFRESH_BIOMETRICO, OPCAO_BIOMETRIA);
+    } catch {
+      return versaoSessao === versaoInicio
+        ? { status: 'cancelled' }
+        : { status: 'superseded' };
+    }
+    if (versaoSessao !== versaoInicio) return { status: 'superseded' };
+    if (!refreshToken) {
+      const secureStore = await obterSecureStore();
+      if (versaoSessao !== versaoInicio) return { status: 'superseded' };
+      await secureStore.deleteItemAsync(CHAVE_REFRESH_BIOMETRICO);
+      await secureStore.deleteItemAsync(CHAVE_BIOMETRIA_ATIVA);
+      biometriaAtiva = false;
+      return { status: 'unavailable' };
+    }
+
+    refreshTokenAtual = refreshToken;
+    biometriaAtiva = true;
+    const resultado = await renovarComRefreshToken(refreshToken, versaoInicio);
+    if (resultado.status === 'superseded') return resultado;
+    return { ...resultado, biometriaAutenticada: true };
+  })();
+
+  const tentativa = promessaBiometria;
   try {
-    const secureStore = await obterSecureStore();
-    refreshToken = await secureStore.getItemAsync(CHAVE_REFRESH_BIOMETRICO, OPCAO_BIOMETRIA);
-  } catch {
-    return { status: 'cancelled' };
+    return await tentativa;
+  } finally {
+    if (promessaBiometria === tentativa) promessaBiometria = null;
   }
-  if (!refreshToken) {
-    const secureStore = await obterSecureStore();
-    await secureStore.deleteItemAsync(CHAVE_REFRESH_BIOMETRICO);
-    await secureStore.deleteItemAsync(CHAVE_BIOMETRIA_ATIVA);
-    biometriaAtiva = false;
-    return { status: 'unavailable' };
-  }
-
-  refreshTokenAtual = refreshToken;
-  biometriaAtiva = true;
-  return renovarComRefreshToken(refreshToken);
 }
 
 export function definirLogoutEmAndamento(valor) {
   logoutEmAndamento = Boolean(valor);
+}
+
+export function podeAplicarRestauracaoAutomatica() {
+  return !sessaoAutenticadaNestaExecucao;
 }
 
 
@@ -350,6 +409,55 @@ export function decodificarToken(token) {
   } catch {
     return null;
   }
+}
+
+export async function restaurarSessaoPersistida() {
+  const token = await carregarToken();
+  const claims = decodificarToken(token);
+  const roleLocal = Number(claims?.perfil ?? claims?.role);
+  const usuarioOffline = claims?.sub && [1, 2, 3, 4].includes(roleLocal) &&
+    Number(claims.exp) > Math.floor(Date.now() / 1000)
+    ? {
+        id: String(claims.sub),
+        nome: claims.nome || '',
+        role: roleLocal,
+      }
+    : null;
+
+  let configurada;
+  try {
+    configurada = await biometriaConfigurada();
+  } catch {
+    return { status: 'reauth-required' };
+  }
+  if (!configurada) return token ? { status: 'reauth-required' } : { status: 'missing' };
+
+  let autenticacao;
+  try {
+    autenticacao = await recuperarSessaoBiometrica();
+  } catch {
+    return { status: 'reauth-required' };
+  }
+  if (autenticacao.status === 'invalid') return { status: 'invalid' };
+  if (autenticacao.status === 'success') {
+    const usuario = autenticacao.data?.usuario;
+    const role = Number(usuario?.role);
+    if (!usuario?.id || ![1, 2, 3, 4].includes(role)) {
+      return { status: 'unavailable' };
+    }
+    return {
+      status: 'success',
+      usuario: {
+        ...usuario,
+        id: String(usuario.id),
+        role,
+      },
+    };
+  }
+  if (autenticacao.biometriaAutenticada && usuarioOffline) {
+    return { status: 'offline', usuario: usuarioOffline };
+  }
+  return { status: 'reauth-required' };
 }
 
 

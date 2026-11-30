@@ -18,12 +18,18 @@ Copie o `.env.example` para `.env` e preencha. O `.env` nunca vai para o GitHub.
 
 | Variável | Para quê |
 | --- | --- |
-| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` | `SUPABASE_SERVICE_ROLE_KEY` é obrigatória para o cliente privilegiado do backend e deve permanecer somente no servidor. `SUPABASE_ANON_KEY` é usada apenas pelo cliente de autenticação do backend; não substitua a chave de serviço pela chave anônima ou por `SUPABASE_KEY`. |
-| `JWT_SECRET` | Assina o token de login. **Obrigatório**: o backend não sobe sem ele (mínimo 32 caracteres) |
-| `GOOGLE_WEB_CLIENT_ID` | Confere o login com Google (o mesmo de `src/config/google.js`) |
-| `EXPO_PUBLIC_API_URL` | Sobrescreve o backend somente em desenvolvimento. Builds de produção usam `https://frotix.onrender.com`. |
-| `EMAIL_CONFIRM_REDIRECT_URL` | Destino já utilizado pela confirmação de cadastro no Supabase |
-| `PASSWORD_RECOVERY_REDIRECT_URL` | Deep link de recuperação; padrão local `frotix://auth/recovery` |
+| `SUPABASE_URL` | Obrigatória no backend local e no Render. URL do projeto Supabase. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Obrigatória no backend local e no Render. Chave administrativa; somente no servidor, nunca no app. O backend recusa chaves públicas. |
+| `SUPABASE_ANON_KEY` | Obrigatória no backend local e no Render. Usada somente no cliente de autenticação. |
+| `JWT_SECRET` | Obrigatória no backend local e no Render; assina sessões Frotix e deve ter no mínimo 32 caracteres. |
+| `SUPABASE_KEY` | Alias legado temporário, opcional. Só é aceito quando o papel da chave é `service_role`; prefira migrar para `SUPABASE_SERVICE_ROLE_KEY`. |
+| `GOOGLE_WEB_CLIENT_ID` | Opcional no backend, mas deve corresponder a `src/config/google.js` para o login Google. |
+| `EXPO_PUBLIC_API_URL` | Opcional e exclusivo do app em desenvolvimento. Builds de produção usam `https://frotix.onrender.com`; não configure chave de serviço nesta variável. |
+| `EMAIL_CONFIRM_REDIRECT_URL` | Opcional; destino da confirmação de cadastro no Supabase. |
+| `PASSWORD_RECOVERY_REDIRECT_URL` | Opcional; deep link padrão `frotix://auth/recovery`. |
+| `PORT` | Opcional localmente (padrão `3000`); no Render, use a porta fornecida pela plataforma. |
+
+Para subir o backend, configure no `.env` local e no Render as quatro variáveis obrigatórias: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` e `JWT_SECRET`. O alias legado `SUPABASE_KEY` só substitui a chave de serviço enquanto a migração de configuração estiver pendente e nunca aceita chave `anon`/`publishable`.
 
 Para gerar um `JWT_SECRET`:
 
@@ -31,7 +37,7 @@ Para gerar um `JWT_SECRET`:
 node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
 ```
 
-No Render, as mesmas variáveis vão em **Environment**.
+No Render, defina as quatro variáveis obrigatórias em **Environment**. Não altere a configuração do serviço pelo código nem coloque chaves Supabase no app.
 
 ## 3. Banco de dados
 
@@ -63,7 +69,9 @@ Todas as rotas, menos `/auth/*`, exigem o token devolvido no login (`Authorizati
 
 | Perfil | Pode |
 | --- | --- |
-| Admin (1) | Tudo |
+| Admin (1) | Tudo, incluindo gerenciamento de usuários |
 | Gestor de Frota (2) | Veículos, rotas, viagens, manutenções, relatórios |
-| Financeiro (3) | Números financeiros, categorias, formas de pagamento, usuários, relatórios |
+| Financeiro (3) | Números financeiros, categorias, formas de pagamento, relatórios |
 | Motorista (4) | As próprias viagens e lançamentos, enviar comprovantes |
+
+O cadastro, consulta, edição e desativação de usuários são exclusivos do Admin.

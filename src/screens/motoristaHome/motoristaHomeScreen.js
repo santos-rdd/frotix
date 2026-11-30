@@ -29,6 +29,7 @@ import {
   listarViagensEmAndamento,
   listarFormas,
 } from '../../services/frotix.js';
+import { montarDetalhesDaViagem } from '../../services/routeDetailsService.js';
 
 import {
   listarVeiculosPermitidosLocais,
@@ -47,6 +48,7 @@ import {
 } from '../../services/rastreamentoGpsService.js';
 import useDados from '../../hooks/useDados.js';
 import EstadoDados from '../../components/estadoDados/estadoDados.js';
+import { obterSaudacao } from '../../services/greeting.js';
 
 const { height } = Dimensions.get('window');
 
@@ -449,19 +451,7 @@ export default function MotoristaHomeScreen(props) {
 
     navigation.navigate('DetalhesRota', {
       usuario: usuarioAtual,
-      rota: {
-        id: viagem.id,
-        origem: viagem.origem,
-        destino: viagem.destino,
-        status: 'em_transito',
-        hodometroInicial:
-          viagem.hodometroInicial ?? viagem.km_inicial,
-        veiculoId: viagem.veiculoId,
-        veiculoModelo: viagem.veiculoModelo,
-        motorista: viagem.motorista,
-        placa: viagem.placa,
-        despesas: [],
-      },
+      rota: montarDetalhesDaViagem(viagem),
     });
   };
 
@@ -496,7 +486,7 @@ export default function MotoristaHomeScreen(props) {
       >
         <View style={styles.header}>
           <View>
-            <Text style={styles.greeting}>Boa Tarde</Text>
+            <Text style={styles.greeting}>{obterSaudacao()}</Text>
             <Text style={styles.userName}>{usuarioNome}</Text>
           </View>
 

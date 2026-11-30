@@ -30,6 +30,8 @@ import MotoristaHomeScreen from '../motoristaHome/motoristaHomeScreen.js';
 import FormaPagamentoModal from '../../components/formaPagamentoModal/formaPagamentoModal.js';
 import { descreverForma } from '../../constants/formasPagamento.js';
 import { listarFormas, criarForma, removerForma } from '../../services/frotix.js';
+import { montarDetalhesDaViagem } from '../../services/routeDetailsService.js';
+import { obterSaudacao } from '../../services/greeting.js';
 
 const { height } = Dimensions.get('window');
 
@@ -187,7 +189,7 @@ function HomePageOutrosPerfis({ navigation, route }) {
       >
         <View style={styles.header}>
           <View>
-            <Text style={styles.greeting}>Boa Tarde</Text>
+            <Text style={styles.greeting}>{obterSaudacao()}</Text>
             <Text style={styles.username}> { userName } </Text>
             <Text style={styles.userRole}> { reference[userRole] } </Text>
           </View>
@@ -262,18 +264,7 @@ function HomePageOutrosPerfis({ navigation, route }) {
                 if (viagem) {
                   navigation.navigate('DetalhesRota', {
                     usuario,
-                    rota: {
-                      id: viagem.id,
-                      origem: viagem.origem,
-                      destino: viagem.destino,
-                      status: 'em_transito',
-                      hodometroInicial: viagem.hodometroInicial,
-                      veiculoId: viagem.veiculoId,
-                      veiculoModelo: viagem.veiculoModelo,
-                      motorista: viagem.motorista,
-                      placa: viagem.placa,
-                      despesas: [],
-                    }
+                    rota: montarDetalhesDaViagem(viagem),
                   });
                 } else {
                   navigation.navigate('Viagens', { usuario });

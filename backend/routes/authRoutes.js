@@ -46,7 +46,7 @@ router.get('/confirmado', (req, res) => {
             <meta name="viewport" content="width=device-width, initial-scale=1">
             <title>Confirmação Frotix</title>
         </head>
-        <body style="background:#121212;color:white;text-align:center;font-family:Arial;padding:50px">
+        <body style="background:#121212;color:white;text-align:center;font-family:Roboto,sans-serif;padding:50px">
             <h1 style="color:#2541ff">FrotiX</h1>
             <p id="mensagem">Verificando confirmação...</p>
 

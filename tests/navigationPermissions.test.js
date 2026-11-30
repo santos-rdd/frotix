@@ -37,10 +37,30 @@ test('motorista não acessa telas administrativas ou financeiras globais', () =>
   }
 });
 
-test('a regra específica do motorista não restringe os demais perfis', () => {
-  for (const perfil of [1, 2, 3]) {
-    assert.equal(podeAcessarTela(perfil, 'CadastroVeiculo'), true);
-    assert.equal(podeAcessarTela(perfil, 'Relatorios'), true);
-    assert.equal(podeAcessarTela(perfil, 'ManageUser'), true);
+test('gestor mantém as funções de frota e não abre telas financeiras ou de usuários', () => {
+  for (const tela of ['Viagens', 'Veiculos', 'Rotas', 'CadastroVeiculo', 'Manutencao', 'Relatorios']) {
+    assert.equal(podeAcessarTela(2, tela), true, tela);
   }
+  for (const tela of ['TransactionForm', 'Categorias', 'ManageUser']) {
+    assert.equal(podeAcessarTela(2, tela), false, tela);
+  }
+});
+
+test('financeiro mantém as funções financeiras e não abre telas administrativas de frota', () => {
+  for (const tela of ['TransactionForm', 'Extrato', 'Dividas', 'Relatorios', 'Categorias']) {
+    assert.equal(podeAcessarTela(3, tela), true, tela);
+  }
+  for (const tela of ['Veiculos', 'CadastroVeiculo', 'Manutencao', 'ManageUser']) {
+    assert.equal(podeAcessarTela(3, tela), false, tela);
+  }
+});
+
+test('gerenciamento de usuários fica restrito ao Admin', () => {
+  for (const perfil of [2, 3, 4]) {
+    assert.equal(podeAcessarTela(perfil, 'RegisterUser'), false);
+    assert.equal(podeAcessarTela(perfil, 'ManageUser'), false);
+    assert.equal(podeAcessarTela(perfil, 'UserDetail'), false);
+  }
+  assert.equal(podeAcessarTela(1, 'ManageUser'), true);
+  assert.equal(podeAcessarTela(99, 'HomePage'), false);
 });

@@ -1,16 +1,6 @@
 import React from 'react';
 import { View, Text, Image, StyleSheet } from 'react-native';
-
-
-const saudacao = () => {
-  const hora = new Date().getHours();
-  if (hora < 12) return 'Bom dia';
-  if (hora < 18) return 'Boa tarde';
-  return 'Boa noite';
-};
-
-
-
+import { obterSaudacao } from '../../services/greeting.js';
 
 
 export default function ScreenHeader({ usuario, titulo }) {
@@ -21,7 +11,7 @@ export default function ScreenHeader({ usuario, titulo }) {
     <View>
       <View style={styles.linha}>
         <View>
-          <Text style={styles.saudacao}>{saudacao()}</Text>
+          <Text style={styles.saudacao}>{obterSaudacao()}</Text>
           <Text style={styles.nome}>{nome}</Text>
         </View>
         <Image

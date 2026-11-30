@@ -87,11 +87,14 @@ const AVISO_GERAL = 'Estimativa rodoviária geral para automóveis/veículos lev
 
 const cacheCoordenadas = new Map();
 const cacheRotas = new Map();
+const cacheGeometrias = new Map();
 
 const pendentesGeocoding = new Map();
 const pendentesRotas = new Map();
+const pendentesGeometrias = new Map();
 
 let ultimaRequisicaoNominatim = 0;
+let filaNominatim = Promise.resolve();
 const INTERVALO_MIN_NOMINATIM_MS = 1000;
 
 function normalizarTexto(str) {
@@ -105,14 +108,16 @@ function normalizarTexto(str) {
 
 
 
-async function aguardarTaxaNominatim() {
-  const agora = Date.now();
-  const diferenca = agora - ultimaRequisicaoNominatim;
-  if (diferenca < INTERVALO_MIN_NOMINATIM_MS) {
-    const espera = INTERVALO_MIN_NOMINATIM_MS - diferenca;
-    await new Promise((resolve) => setTimeout(resolve, espera));
-  }
-  ultimaRequisicaoNominatim = Date.now();
+function aguardarTaxaNominatim() {
+  const proximaRequisicao = filaNominatim.then(async () => {
+    const diferenca = Date.now() - ultimaRequisicaoNominatim;
+    if (diferenca < INTERVALO_MIN_NOMINATIM_MS) {
+      await new Promise((resolve) => setTimeout(resolve, INTERVALO_MIN_NOMINATIM_MS - diferenca));
+    }
+    ultimaRequisicaoNominatim = Date.now();
+  });
+  filaNominatim = proximaRequisicao.catch(() => {});
+  return proximaRequisicao;
 }
 
 export async function obterCoordenadas(localizacao) {
@@ -156,9 +161,20 @@ export async function obterCoordenadas(localizacao) {
       if (!res.ok) return null;
       const data = await res.json();
       if (Array.isArray(data) && data.length > 0 && data[0].lat && data[0].lon) {
-        const coords = [parseFloat(data[0].lat), parseFloat(data[0].lon)];
-        cacheCoordenadas.set(norm, coords);
-        return coords;
+        const latitude = Number.parseFloat(data[0].lat);
+        const longitude = Number.parseFloat(data[0].lon);
+        if (
+          Number.isFinite(latitude) &&
+          latitude >= -90 &&
+          latitude <= 90 &&
+          Number.isFinite(longitude) &&
+          longitude >= -180 &&
+          longitude <= 180
+        ) {
+          const coords = [latitude, longitude];
+          cacheCoordenadas.set(norm, coords);
+          return coords;
+        }
       }
       return null;
     } catch {
@@ -219,6 +235,62 @@ async function calcularRotaOsrm(coordsOrigem, coordsDestino) {
   })();
 
   pendentesRotas.set(chave, promessa);
+  return promessa;
+}
+
+async function calcularGeometriaOsrm(coordsOrigem, coordsDestino) {
+  const chave = `${coordsOrigem[0]},${coordsOrigem[1]};${coordsDestino[0]},${coordsDestino[1]}`;
+
+  if (cacheGeometrias.has(chave)) {
+    return cacheGeometrias.get(chave);
+  }
+
+  if (pendentesGeometrias.has(chave)) {
+    return pendentesGeometrias.get(chave);
+  }
+
+  const promessa = (async () => {
+    let timeoutId;
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      timeoutId = setTimeout(() => controller?.abort(), 6000);
+
+      const url = `https://router.project-osrm.org/route/v1/driving/${coordsOrigem[1]},${coordsOrigem[0]};${coordsDestino[1]},${coordsDestino[0]}?overview=full&geometries=geojson&steps=false`;
+      const res = await fetch(url, {
+        signal: controller?.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return null;
+
+      const data = await res.json();
+      const pontos = data?.code === 'Ok' ? data.routes?.[0]?.geometry?.coordinates : null;
+      if (!Array.isArray(pontos)) return null;
+
+      const coordenadas = pontos
+        .filter((ponto) =>
+          Array.isArray(ponto) &&
+          ponto.length >= 2 &&
+          Number.isFinite(ponto[0]) &&
+          ponto[0] >= -180 &&
+          ponto[0] <= 180 &&
+          Number.isFinite(ponto[1]) &&
+          ponto[1] >= -90 &&
+          ponto[1] <= 90
+        )
+        .map(([longitude, latitude]) => [latitude, longitude]);
+
+      if (coordenadas.length < 2) return null;
+      cacheGeometrias.set(chave, coordenadas);
+      return coordenadas;
+    } catch {
+      return null;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      pendentesGeometrias.delete(chave);
+    }
+  })();
+
+  pendentesGeometrias.set(chave, promessa);
   return promessa;
 }
 
@@ -328,7 +400,134 @@ export async function calcularDistanciaRodoviaria(origem, destino) {
   };
 }
 
+export async function calcularGeometriaRodoviaria(origem, destino) {
+  const normOrigem = normalizarTexto(origem);
+  const normDestino = normalizarTexto(destino);
+
+  if (!normOrigem || !normDestino || normOrigem === normDestino) {
+    return {
+      sucesso: false,
+      coordenadas: [],
+      erro: 'Informe uma origem e um destino diferentes.',
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  const chaveTexto = `${normOrigem}|${normDestino}`;
+  if (cacheGeometrias.has(chaveTexto)) {
+    return {
+      sucesso: true,
+      coordenadas: cacheGeometrias.get(chaveTexto),
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  const [coordsOrigem, coordsDestino] = await Promise.all([
+    obterCoordenadas(origem),
+    obterCoordenadas(destino),
+  ]);
+  if (!coordsOrigem || !coordsDestino) {
+    return {
+      sucesso: false,
+      coordenadas: [],
+      erro: 'Não foi possível localizar a origem ou o destino.',
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  const coordenadas = await calcularGeometriaOsrm(coordsOrigem, coordsDestino);
+  if (!coordenadas) {
+    return {
+      sucesso: false,
+      coordenadas: [],
+      erro: 'Não foi possível obter a geometria da rota rodoviária.',
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  cacheGeometrias.set(chaveTexto, coordenadas);
+  return {
+    sucesso: true,
+    coordenadas,
+    provedor: 'OSRM / OpenStreetMap',
+    atribuicao: ATRIBUICAO,
+    avisoGeral: AVISO_GERAL,
+  };
+}
+
+export async function calcularGeometriaDaPosicao(posicao, destino) {
+  const latitudeBruta = posicao?.latitude;
+  const longitudeBruta = posicao?.longitude;
+  const latitude = latitudeBruta == null || (typeof latitudeBruta === 'string' && !latitudeBruta.trim())
+    ? NaN
+    : Number(latitudeBruta);
+  const longitude = longitudeBruta == null || (typeof longitudeBruta === 'string' && !longitudeBruta.trim())
+    ? NaN
+    : Number(longitudeBruta);
+  const normDestino = normalizarTexto(destino);
+
+  if (
+    !Number.isFinite(latitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    !Number.isFinite(longitude) ||
+    longitude < -180 ||
+    longitude > 180 ||
+    !normDestino
+  ) {
+    return {
+      sucesso: false,
+      coordenadas: [],
+      erro: 'Informe uma posição GPS e um destino válidos.',
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  const coordsDestino = await obterCoordenadas(destino);
+  if (!coordsDestino) {
+    return {
+      sucesso: false,
+      coordenadas: [],
+      erro: 'Não foi possível localizar o destino.',
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  const coordenadas = await calcularGeometriaOsrm([latitude, longitude], coordsDestino);
+  if (!coordenadas) {
+    return {
+      sucesso: false,
+      coordenadas: [],
+      erro: 'Não foi possível obter a geometria da rota rodoviária.',
+      provedor: 'OSRM / OpenStreetMap',
+      atribuicao: ATRIBUICAO,
+      avisoGeral: AVISO_GERAL,
+    };
+  }
+
+  return {
+    sucesso: true,
+    coordenadas,
+    provedor: 'OSRM / OpenStreetMap',
+    atribuicao: ATRIBUICAO,
+    avisoGeral: AVISO_GERAL,
+  };
+}
+
 export function limparCacheRoteamento() {
   cacheCoordenadas.clear();
   cacheRotas.clear();
+  cacheGeometrias.clear();
 }

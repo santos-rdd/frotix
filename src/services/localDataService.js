@@ -13,6 +13,7 @@ import {
   obterTransacaoLocal,
 } from '../database/index.js';
 import { preservarArquivoComprovante } from './comprovanteStorageService.js';
+import { validarHodometroFinal } from './odometerValidation.js';
 
 export async function salvarCadastroLocal(usuarioId, entidade, operacao, dados) {
   if (!usuarioId) {
@@ -543,9 +544,8 @@ export async function concluirViagemOffline(usuarioId, rotaId, { hodometroFinal 
 
   const kmInicial = Number(rota.hodometroInicial);
   const kmFinal = Number(hodometroFinal);
-  if (!Number.isFinite(kmInicial) || kmInicial < 0 || !Number.isFinite(kmFinal) || kmFinal <= kmInicial) {
-    throw new Error(`Informe um hodômetro final maior que ${kmInicial.toLocaleString('pt-BR')} km.`);
-  }
+  const erroHodometro = validarHodometroFinal(kmInicial, kmFinal);
+  if (erroHodometro) throw new Error(erroHodometro.mensagem);
 
   const rotaAtualizada = rotas.map((r) => {
     if (r.id === rota.id) {

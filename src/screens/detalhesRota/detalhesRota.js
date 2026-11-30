@@ -6,11 +6,12 @@ import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
 import BottomNavigation from '../../components/bottomNavigation/bottomNavigation.js';
 import { colors } from '../../constants/theme.js';
-import { STATUS_ROTA, formatarMoeda } from '../../constants/frota.js';
+import { STATUS_ROTA, formatarKm, formatarMoeda } from '../../constants/frota.js';
 import { concluirViagem } from '../../services/frotix.js';
 import { concluirViagemOffline } from '../../services/localDataService.js';
 import { obterUsuarioLogado } from '../../services/api.js';
 import { sincronizarPosicoesGpsDaViagem } from '../../services/rastreamentoGpsService.js';
+import { validarHodometroFinal } from '../../services/odometerValidation.js';
 
 
 
@@ -38,16 +39,22 @@ export default function DetalhesRota({ navigation, route }) {
   const final = hodometroFinal ? Number(hodometroFinal) : null;
   const total = final !== null && final > inicial ? final - inicial : null;
 
-  const custos = rota.despesas.reduce((soma, d) => soma + d.valor, 0);
-  const saldo = rota.receita - custos;
-  const margem = rota.receita > 0 ? Math.round((saldo / rota.receita) * 100) : 0;
+  const despesasDisponiveis = Array.isArray(rota.despesas);
+  const despesas = despesasDisponiveis ? rota.despesas : [];
+  const receita = Number(rota.receita);
+  const valoresDespesasValidos = despesas.every((despesa) => Number.isFinite(Number(despesa.valor)));
+  const custos = despesas.reduce((soma, despesa) => soma + Number(despesa.valor), 0);
+  const dadosFinanceirosValidos = Number.isFinite(receita) && valoresDespesasValidos;
+  const saldo = receita - custos;
+  const margem = receita > 0 ? Math.round((saldo / receita) * 100) : 0;
 
 
   const salvar = async () => {
-    if (total === null) {
+    const erroHodometro = validarHodometroFinal(inicial, final);
+    if (erroHodometro) {
       Alert.alert(
         'Hodômetro final inválido',
-        `Informe um valor maior que ${inicial.toLocaleString('pt-BR')} km.`
+        erroHodometro.mensagem
       );
       return;
     }
@@ -84,7 +91,14 @@ export default function DetalhesRota({ navigation, route }) {
             );
             return;
           }
-        } catch {}
+        } catch (erroConclusaoLocal) {
+          console.error('Erro ao salvar conclusão de viagem offline:', erroConclusaoLocal);
+          Alert.alert(
+            'Não foi possível salvar offline',
+            erroConclusaoLocal?.message || 'Falha ao gravar a conclusão no dispositivo.'
+          );
+          return;
+        }
       }
       Alert.alert('Não foi possível salvar', e.message);
     } finally {
@@ -171,10 +185,12 @@ export default function DetalhesRota({ navigation, route }) {
             <>
               <Text style={styles.secao}>Despesas Associadas</Text>
               <View style={styles.despesas}>
-                {rota.despesas.length === 0 ? (
+                {!despesasDisponiveis ? (
+                  <Text style={styles.vazio}>Dados de despesas indisponíveis para esta viagem.</Text>
+                ) : despesas.length === 0 ? (
                   <Text style={styles.vazio}>Nenhuma despesa registrada.</Text>
                 ) : (
-                  rota.despesas.map((d) => (
+                  despesas.map((d) => (
                     <View key={d.id} style={styles.despesa}>
                       <Feather name="file-text" size={18} color="#FFF" />
                       <View>
@@ -191,14 +207,18 @@ export default function DetalhesRota({ navigation, route }) {
           {!editavel && !motorista ? (
             <>
               <Text style={[styles.secao, styles.secaoRentabilidade]}>Rentabilidade</Text>
-              <View style={styles.rentabilidade}>
-                <Text style={styles.rentTitulo}>Rentabilidade da Viagem</Text>
-                <Text style={styles.rentLinha}>Receita: {formatarMoeda(rota.receita)}</Text>
-                <Text style={styles.rentLinha}>Custos: {formatarMoeda(custos)}</Text>
-                <View style={styles.rentDivisor} />
-                <Text style={styles.rentSaldo}>SALDO LÍQUIDO: {formatarMoeda(saldo)}</Text>
-                <Text style={styles.rentLinha}>({margem}%) Margem</Text>
-              </View>
+              {dadosFinanceirosValidos ? (
+                <View style={styles.rentabilidade}>
+                  <Text style={styles.rentTitulo}>Rentabilidade da Viagem</Text>
+                  <Text style={styles.rentLinha}>Receita: {formatarMoeda(receita)}</Text>
+                  <Text style={styles.rentLinha}>Custos: {formatarMoeda(custos)}</Text>
+                  <View style={styles.rentDivisor} />
+                  <Text style={styles.rentSaldo}>SALDO LÍQUIDO: {formatarMoeda(saldo)}</Text>
+                  <Text style={styles.rentLinha}>({margem}%) Margem</Text>
+                </View>
+              ) : (
+                <Text style={styles.vazio}>Dados financeiros indisponíveis para esta viagem.</Text>
+              )}
             </>
           ) : null}
         </ScrollView>

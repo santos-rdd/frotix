@@ -40,15 +40,27 @@
     "react-native-web": "^0.21.2",
     "react-native-webview": "13.16.1"
   },
+  "overrides": {
+    "expo": {
+      "@expo/cli": "57.0.35"
+    }
+  },
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
     "backend": "node --watch ./backend/server.js",
-    "test:backend": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js",
+    "test:backend": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js backend/tests/supabaseServiceRoleKey.test.js",
     "test:offline": "node --test --experimental-test-module-mocks backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js",
-    "test": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js tests/navigationPermissions.test.js tests/authSession.test.js"
+    "test": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js backend/tests/supabaseServiceRoleKey.test.js backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js tests/navigationPermissions.test.js tests/authSession.test.js tests/detalhesRota.test.js tests/transactionValidation.test.js tests/odometerValidation.test.js tests/greeting.test.js tests/mapCameraService.test.js tests/roteamentoService.test.js tests/relatorioExport.test.js"
+  },
+  "expo": {
+    "autolinking": {
+      "android": {
+        "buildFromSource": ["expo-sqlite"]
+      }
+    }
   },
   "private": true
 }

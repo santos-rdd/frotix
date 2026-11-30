@@ -11,9 +11,11 @@ import BottomNavigation from '../../components/bottomNavigation/bottomNavigation
 import { colors } from '../../constants/theme.js';
 import { formatarMoeda, META_KM_MES } from '../../constants/frota.js';
 import { resumoFrota } from '../../services/frotix.js';
+import { montarDetalhesDaViagem } from '../../services/routeDetailsService.js';
 import useDados from '../../hooks/useDados.js';
 import EstadoDados from '../../components/estadoDados/estadoDados.js';
 import RegistrarHodometroButton from '../../components/registrarHodometroButton/registrarHodometroButton.js';
+import ViagemAtualCard from '../../components/viagemAtualCard/viagemAtualCard.js';
 
 
 const FATIAS = [
@@ -38,6 +40,7 @@ const Periodo = ({ style, texto = 'últimos 7 dias' }) => (
 export default function GestorHome({ navigation, route, usuario: usuarioProp }) {
   const usuario = usuarioProp || route?.params?.usuario;
   const [atalhoSelecionado, setAtalhoSelecionado] = useState('frota');
+  const [viagemSelecionada, setViagemSelecionada] = useState(null);
 
 
   const { dados: resumo, carregando, erro, recarregar } = useDados(() => resumoFrota(7));
@@ -179,8 +182,24 @@ export default function GestorHome({ navigation, route, usuario: usuarioProp }) 
           <Text style={styles.botaoViagensTexto}>Minhas Viagens</Text>
         </TouchableOpacity>
 
+        <ViagemAtualCard
+          viagemSelecionada={viagemSelecionada}
+          onSelectViagem={setViagemSelecionada}
+          cardSpacing={12}
+          onOpenTripDetails={(viagem) => {
+            if (viagem) {
+              navigation.navigate('DetalhesRota', {
+                usuario,
+                rota: montarDetalhesDaViagem(viagem),
+              });
+            } else {
+              navigation.navigate('Viagens', { usuario });
+            }
+          }}
+        />
         <RegistrarHodometroButton
-          monitorarTodas
+          key={viagemSelecionada?.id || 'sem-viagem-gestor'}
+          viagem={viagemSelecionada}
           exibirBotao={false}
         />
       </ScrollView>

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Alert, AppState, Text, View } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef, CommonActions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import * as ExpoLinking from 'expo-linking';
@@ -29,13 +29,19 @@ import CadastroRota from './src/screens/cadastroRota/cadastroRota.js';
 import Manutencao from './src/screens/manutencao/manutencao.js';
 import Relatorios from './src/screens/relatorios/relatorios.js';
 import Categorias from './src/screens/categorias/categorias.js';
-import { definirAoExpirarSessao, obterUsuarioLogado } from './src/services/api.js';
+import {
+  definirAoExpirarSessao,
+  obterUsuarioLogado,
+  podeAplicarRestauracaoAutomatica,
+  restaurarSessaoPersistida,
+} from './src/services/api.js';
 import { abrirBanco } from './src/database/index.js';
 import { iniciarMonitorConectividade, recuperarOperacoesInterrompidas } from './src/services/syncService.js';
 import { podeAcessarTela } from './src/navigation/permissions.js';
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
+const ROTAS_PUBLICAS = new Set(['Home', 'Login', 'LoginEmail', 'VerifyCodeScreen', 'ResetPassword']);
 
 function parametrosDaUrl(url) {
   const [principal, fragmento = ''] = url.split('#');
@@ -78,8 +84,7 @@ function RotaComPermissao({ Component, ...props }) {
           role,
         });
       })
-      .catch((erro) => {
-        console.warn('Não foi possível validar o perfil da sessão:', erro?.message || erro);
+      .catch(() => {
         if (ativa) setSessao(null);
       })
       .finally(() => {
@@ -167,6 +172,31 @@ const CategoriasProtegida = protegerTela(Categorias);
 export default function App() {
   const recoveryUrlPendente = useRef(null);
   const recoveryUrlProcessada = useRef(null);
+  const sessaoPendente = useRef(null);
+  const loginPendente = useRef(false);
+  const restauracaoEmAndamento = useRef(false);
+  const estadoAppAnterior = useRef(AppState.currentState);
+
+  const abrirHomeDaSessao = (usuario) => {
+    const autenticado = {
+      id: String(usuario.id),
+      nome: usuario.nome || '',
+      role: Number(usuario.role),
+    };
+    const params = {
+      authenticatedUser: autenticado,
+      usuario: autenticado,
+      bankUser: usuario,
+    };
+    if (!navigationRef.isReady()) {
+      sessaoPendente.current = params;
+      return;
+    }
+    navigationRef.dispatch(CommonActions.reset({
+      index: 0,
+      routes: [{ name: 'HomePage', params }],
+    }));
+  };
 
   const abrirRecuperacaoPorUrl = (url) => {
     if (!url || !/^frotix:\/\/auth\/recovery(?:[?#]|$)/i.test(url)) return;
@@ -186,6 +216,36 @@ export default function App() {
     }));
   };
 
+  const abrirLogin = () => {
+    sessaoPendente.current = null;
+    if (!navigationRef.isReady()) {
+      loginPendente.current = true;
+      return;
+    }
+    navigationRef.dispatch(CommonActions.reset({
+      index: 0,
+      routes: [{ name: 'Login' }],
+    }));
+  };
+
+  const restaurarAcessoSalvo = async () => {
+    if (!podeAplicarRestauracaoAutomatica() || restauracaoEmAndamento.current) return;
+    restauracaoEmAndamento.current = true;
+    try {
+      const resultado = await restaurarSessaoPersistida();
+      if (!podeAplicarRestauracaoAutomatica()) return;
+      if (['success', 'offline'].includes(resultado.status)) {
+        abrirHomeDaSessao(resultado.usuario);
+      } else if (['reauth-required', 'invalid', 'unavailable'].includes(resultado.status)) {
+        abrirLogin();
+      }
+    } catch {
+      if (podeAplicarRestauracaoAutomatica()) abrirLogin();
+    } finally {
+      restauracaoEmAndamento.current = false;
+    }
+  };
+
   useEffect(() => {
     let cancelarMonitor = null;
 
@@ -194,7 +254,9 @@ export default function App() {
       .then(() => {
         cancelarMonitor = iniciarMonitorConectividade();
       })
-      .catch(() => {});
+      .catch((erro) => {
+        console.error('Não foi possível inicializar o banco local e a sincronização:', erro);
+      });
 
     definirAoExpirarSessao(() => {
       if (!navigationRef.isReady()) return;
@@ -205,6 +267,30 @@ export default function App() {
     return () => {
       cancelarMonitor?.();
     };
+  }, []);
+
+  useEffect(() => {
+    restaurarAcessoSalvo();
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (estadoAtual) => {
+      const estadoAnterior = estadoAppAnterior.current;
+      estadoAppAnterior.current = estadoAtual;
+      if (!['background', 'inactive'].includes(estadoAnterior) || estadoAtual !== 'active') return;
+
+      const rotaAtual = navigationRef.getCurrentRoute();
+      if (!navigationRef.isReady() || !rotaAtual || ROTAS_PUBLICAS.has(rotaAtual.name)) return;
+      if (!podeAplicarRestauracaoAutomatica()) return;
+
+      navigationRef.dispatch(CommonActions.reset({
+        index: 0,
+        routes: [{ name: 'Home' }],
+      }));
+      restaurarAcessoSalvo();
+    });
+
+    return () => subscription.remove();
   }, []);
 
   useEffect(() => {
@@ -235,6 +321,20 @@ export default function App() {
           const url = recoveryUrlPendente.current;
           recoveryUrlPendente.current = null;
           abrirRecuperacaoPorUrl(url);
+          return;
+        }
+        if (loginPendente.current) {
+          loginPendente.current = false;
+          abrirLogin();
+          return;
+        }
+        if (sessaoPendente.current) {
+          const params = sessaoPendente.current;
+          sessaoPendente.current = null;
+          navigationRef.dispatch(CommonActions.reset({
+            index: 0,
+            routes: [{ name: 'HomePage', params }],
+          }));
         }
       }}
     >
