@@ -1,10 +1,10 @@
+import Text from '../robotoText.js';
 import React from 'react';
 import {
   Alert,
   Dimensions,
   Image,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';

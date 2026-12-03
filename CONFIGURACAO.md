@@ -24,7 +24,7 @@ Copie o `.env.example` para `.env` e preencha. O `.env` nunca vai para o GitHub.
 | `JWT_SECRET` | Obrigatória no backend local e no Render; assina sessões Frotix e deve ter no mínimo 32 caracteres. |
 | `SUPABASE_KEY` | Alias legado temporário, opcional. Só é aceito quando o papel da chave é `service_role`; prefira migrar para `SUPABASE_SERVICE_ROLE_KEY`. |
 | `GOOGLE_WEB_CLIENT_ID` | Opcional no backend, mas deve corresponder a `src/config/google.js` para o login Google. |
-| `EXPO_PUBLIC_API_URL` | Opcional e exclusivo do app em desenvolvimento. Builds de produção usam `https://frotix.onrender.com`; não configure chave de serviço nesta variável. |
+| `EXPO_PUBLIC_API_URL` | Obrigatória no app em desenvolvimento e exclusiva desse modo. Builds de produção usam `https://frotix.onrender.com`; não configure chave de serviço nesta variável. |
 | `EMAIL_CONFIRM_REDIRECT_URL` | Opcional; destino da confirmação de cadastro no Supabase. |
 | `PASSWORD_RECOVERY_REDIRECT_URL` | Opcional; deep link padrão `frotix://auth/recovery`. |
 | `PORT` | Opcional localmente (padrão `3000`); no Render, use a porta fornecida pela plataforma. |
@@ -50,18 +50,20 @@ Para recuperação de senha, autorize `frotix://auth/recovery` em **Supabase Aut
 ## 4. Rodar
 
 ```bash
-npm run backend          # backend local na porta 3000
+npm run backend:dev      # Express local, sem retenção GPS automática
 npx expo start --dev-client
 npm run test:backend     # testes do backend (sem tocar no banco de verdade)
 ```
 
-Para usar o backend local durante o desenvolvimento, coloque no `.env`:
+`npm run backend:dev` inicia o mesmo servidor Express e as mesmas rotas/middlewares de `backend/server.js`, mas define `NODE_ENV=development` e desativa a retenção GPS automática. Para habilitá-la explicitamente nesse modo, configure `FROTIX_ENABLE_GPS_RETENTION=true`; isso pode apagar posições antigas do projeto Supabase configurado no `.env`. O backend Express local continua usando esse projeto remoto, não um banco local.
+
+Para usar o backend local durante o desenvolvimento, configure `EXPO_PUBLIC_API_URL` em `.env.development.local`:
 
 ```
-EXPO_PUBLIC_API_URL=http://localhost:3000
+EXPO_PUBLIC_API_URL=http://10.0.2.2:3000
 ```
 
-Em um aparelho Android conectado por USB, encaminhe a porta com `adb reverse tcp:3000 tcp:3000`. No emulador Android, use `http://10.0.2.2:3000`. Reinicie o Metro depois de mudar o `.env`. Builds de produção ignoram essa sobrescrita local e usam o backend do Render.
+O valor acima é para o emulador Android. Em um aparelho conectado por USB, encaminhe a porta com `adb reverse tcp:3000 tcp:3000` e use `http://localhost:3000`; em dispositivo físico na mesma rede, use o IP local do computador. Reinicie o Metro após alterar o arquivo. Se a variável estiver ausente no desenvolvimento, o app informa o erro em vez de chamar o Render. Builds de produção usam o backend do Render.
 
 ## 5. Login e permissões
 

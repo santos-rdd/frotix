@@ -1,5 +1,6 @@
+import Text, { RobotoTextInput as TextInput } from '../robotoText.js';
 import React from 'react';
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, TouchableOpacity, StyleSheet, ActivityIndicator } from 'react-native';
 import { colors } from '../../constants/theme.js';
 
 

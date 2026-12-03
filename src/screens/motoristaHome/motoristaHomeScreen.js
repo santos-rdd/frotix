@@ -1,7 +1,7 @@
+import Text from '../../components/robotoText.js';
 import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   StyleSheet,
-  Text,
   View,
   ScrollView,
   FlatList,
@@ -115,6 +115,7 @@ export default function MotoristaHomeScreen(props) {
   const [viagensUsandoCache, setViagensUsandoCache] = useState(false);
   const [posicaoGps, setPosicaoGps] = useState(null);
   const [erroGps, setErroGps] = useState(null);
+  const [mapaEmInteracao, setMapaEmInteracao] = useState(false);
 
   const [isSliderVisible, setIsSliderVisible] = useState(false);
   const [actionType, setActionType] = useState('entrada');
@@ -483,6 +484,8 @@ export default function MotoristaHomeScreen(props) {
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
+        nestedScrollEnabled
+        scrollEnabled={!mapaEmInteracao}
       >
         <View style={styles.header}>
           <View>
@@ -646,6 +649,7 @@ export default function MotoristaHomeScreen(props) {
               modoMotorista
               posicaoLocal={posicaoGps}
               erroRastreamento={erroGps}
+              onMapInteractionChange={setMapaEmInteracao}
               onButtonPress={abrirViagens}
             />
           </View>

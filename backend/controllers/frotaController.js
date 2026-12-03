@@ -1,5 +1,6 @@
 import supabase from '../database/db.js';
 import { PERFIS } from '../middleware/auth.js';
+import { validarHodometroFinal } from '../../shared/odometerValidation.js';
 import {
   inicioDoPeriodo, dentroDoPeriodo, kmDaViagem, viagensConcluidasNoPeriodo, somarKm,
   ehDespesa, ehReceita, dataDoLancamento, somarValores, custoPorKm, arredondar,
@@ -155,7 +156,7 @@ function montarRota(viagem, { veiculosPorId, lancamentos, nomes }) {
     .map((l) => ({
       id: l.id,
       descricao: l.descricao,
-      valor: Number(l.valor) || 0,
+      valor: numero(l.valor),
       comprovante: l.comprovante_url ? 'Comprovante anexado' : 'Sem comprovante',
     }));
 
@@ -175,7 +176,7 @@ function montarRota(viagem, { veiculosPorId, lancamentos, nomes }) {
     distanciaPrevistaKm: numero(viagem.distancia_prevista_km),
     dataInicial: dataParaBr(viagem.data_saida || viagem.iniciada_em),
     dataFinal: dataParaBr(viagem.concluida_em),
-    receita: numero(viagem.receita_prevista) ?? 0,
+    receita: numero(viagem.receita_prevista),
     despesas,
   };
 }
@@ -461,8 +462,11 @@ export async function concluirViagem(req, res) {
     if (viagem.status !== 'EM_ANDAMENTO') {
       return res.status(400).json({ sucesso: false, erro: 'Só é possível concluir uma viagem em andamento.' });
     }
-    if (!(final > inicial)) {
-      return res.status(400).json({ sucesso: false, erro: `Informe um valor maior que ${inicial.toLocaleString('pt-BR')} km.` });
+    const erroHodometro = validarHodometroFinal(inicial, final, {
+      confirmarDistanciaElevada: req.body?.confirmarDistanciaElevada === true,
+    });
+    if (erroHodometro) {
+      return res.status(400).json({ sucesso: false, erro: erroHodometro.mensagem });
     }
 
     if (viagem.id_veiculo) {

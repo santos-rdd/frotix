@@ -3,6 +3,7 @@ import { migracao002 } from './002_comprovantes_e_mapeamento.js';
 import { migracao003 } from './003_transacoes_locais.js';
 import { migracao004 } from './004_vinculo_viagem_transacao.js';
 import { migracao005 } from './005_posicoes_gps.js';
+import { migracao006 } from './006_reparar_tabela_posicoes_gps.js';
 
 const listaMigracoes = [
   migracao001,
@@ -10,6 +11,7 @@ const listaMigracoes = [
   migracao003,
   migracao004,
   migracao005,
+  migracao006,
 ];
 
 export async function executarMigracoes(db) {

@@ -85,41 +85,26 @@
 
     npm install
   ──────
-  ### 3. Configuração do Banco de Dados (PostgreSQL)
+  ### 3. Configuração do Banco de Dados
 
-  1. Abra o seu cliente PostgreSQL (pgAdmin, DBeaver ou terminal
-  psql).
-  2. Crie a base de dados chamada frotix:
-    CREATE DATABASE frotix;
+  O backend Express pode rodar neste computador, mas as rotas usam o
+  projeto Supabase definido pelas variáveis do arquivo `.env` na raiz.
+  Isso não configura um banco Supabase local. Para testes que escrevem
+  dados, use um projeto Supabase de desenvolvimento separado; não crie
+  usuários ou registros de teste no projeto de produção.
 
-  3. Conecte-se ao banco frotix e crie a tabela de usuários:
-    CREATE TABLE users (
-        id SERIAL PRIMARY KEY,
-        name VARCHAR(100) NOT NULL,
-        email VARCHAR(150) UNIQUE NOT NULL,
-        password VARCHAR(255),
-        role VARCHAR(50) DEFAULT 'user'
-    );
-
-  4. Insira um usuário de teste (utilize o seu e-mail do Gmail para
-  testar o Google Sign-In e uma senha para testar o login
-  tradicional):
-    INSERT INTO users (name, email, password, role)
-    VALUES
-    ('Seu Nome', 'seu_email@gmail.com', '123456', 'admin');
-
-
-  │ Nota: Certifique-se de que as credenciais do banco em
-  │ backend/database/db.js coincidem com a senha do seu PostgreSQL
-  │ local.
   ──────
   ### 4. Inicializar o Servidor Backend
 
   Abra um terminal dedicado para o servidor Node.js e execute:
 
-    node --watch backend/server.js
+    npm run backend:dev
 
-  • O servidor iniciará na porta 3000 (http://localhost:3000).
+  • O servidor iniciará na porta 3000 (http://localhost:3000), com as
+    rotas reais e sem iniciar a retenção GPS automática.
+  • `npm run backend:dev` usa o Supabase configurado no `.env`.
+  • A inicialização normal (`npm run backend`) mantém a retenção GPS
+    ativa; ela remove posições antigas no projeto Supabase configurado.
   ──────
   ### 5. Configurar o Túnel de Comunicação USB (ADB Reverse)
 

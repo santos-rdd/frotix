@@ -1,5 +1,6 @@
+import Text from '../robotoText.js';
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, Modal, FlatList, StyleSheet } from 'react-native';
+import { View, TouchableOpacity, Modal, FlatList, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 

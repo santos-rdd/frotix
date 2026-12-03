@@ -1,5 +1,6 @@
+import Text from '../robotoText.js';
 import React from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, TouchableOpacity, StyleSheet } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
 export default function OptionsPanel({ onOpenSlider, onAddForma, onDeleteForma }) {

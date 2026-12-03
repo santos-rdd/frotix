@@ -1,11 +1,10 @@
+import Text, { RobotoTextInput as TextInput } from '../../components/robotoText.js';
 
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -81,8 +80,8 @@ export default function ResetPasswordScreen({ navigation, route }) {
 
         <View style={styles.headerContainer}>
           <Text style={styles.title}>
-            Redefinir senha do Frot
-            <Text style={styles.titleX}>X</Text>
+            Redefinir senha do Froti
+            <Text style={styles.titleX}>x</Text>
           </Text>
 
           <Text style={styles.subtitle}>

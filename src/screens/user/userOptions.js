@@ -1,7 +1,7 @@
+import Text from '../../components/robotoText.js';
 import React, { useRef } from 'react';
 import {
   StyleSheet,
-  Text,
   View,
   TouchableOpacity,
   Image,

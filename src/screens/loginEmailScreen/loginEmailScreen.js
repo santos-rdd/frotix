@@ -1,9 +1,8 @@
+import Text, { RobotoTextInput as TextInput } from '../../components/robotoText.js';
 import React, { useState } from 'react';
 import { 
   StyleSheet, 
-  Text, 
   View, 
-  TextInput, 
   TouchableOpacity, 
   SafeAreaView,
   Alert,
@@ -26,7 +25,12 @@ export default function ForgotPasswordScreen({ navigation }) {
     setEnviando(true);
     try {
       const resposta = await solicitarRecuperacaoSenha(email);
-      Alert.alert('Verifique seu e-mail', resposta.mensagem);
+      Alert.alert('Verifique seu e-mail', resposta.mensagem, [
+        {
+          text: 'OK',
+          onPress: () => navigation.reset({ index: 0, routes: [{ name: 'Login' }] }),
+        },
+      ]);
     } catch (error) {
       Alert.alert('Não foi possível solicitar', error.message);
     } finally {
@@ -49,7 +53,7 @@ export default function ForgotPasswordScreen({ navigation }) {
 
         <View style={styles.headerContainer}>
           <Text style={styles.title}>
-            Log in no Frot<Text style={styles.titleX}>X</Text>
+            Login no Froti<Text style={styles.titleX}>x</Text>
           </Text>
           <Text style={styles.subtitle}>
             Esqueceu sua senha? Digite seu e-mail abaixo e enviaremos um link para você redefinir sua senha com segurança.

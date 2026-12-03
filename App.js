@@ -1,14 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Text, View } from 'react-native';
+import { Alert, AppState, View } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef, CommonActions } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import * as ExpoLinking from 'expo-linking';
+import { useFonts } from 'expo-font';
+import * as SplashScreen from 'expo-splash-screen';
 
+import Text from './src/components/robotoText.js';
 import HomeScreen from './src/screens/homeScreen/homeScreen.js';
 import LoginScreen from './src/screens/login/loginScreen.js'; 
 import HomePage from './src/screens/home/homePage.js';
 import ForgotPasswordScreen from './src/screens/loginEmailScreen/loginEmailScreen.js';
-import VerifyCodeScreen from './src/screens/verifyCodeScreen/verifyCodeScreen.js';
 import ResetPasswordScreen from './src/screens/resetPasswordScreen/resetPasswordScreen.js';
 import UserProfileScreen from './src/screens/user/userOptions.js';
 import UploadProofScreen from './src/screens/upload/uploadProof.js';
@@ -41,7 +43,20 @@ import { podeAcessarTela } from './src/navigation/permissions.js';
 
 const Stack = createNativeStackNavigator();
 const navigationRef = createNavigationContainerRef();
-const ROTAS_PUBLICAS = new Set(['Home', 'Login', 'LoginEmail', 'VerifyCodeScreen', 'ResetPassword']);
+const ROTAS_PUBLICAS = new Set(['Home', 'Login', 'LoginEmail', 'ResetPassword']);
+const FONTES_ROBOTO = {
+  Roboto_300Light: require('./assets/fonts/Roboto-300.ttf'),
+  Roboto_400Regular: require('./assets/fonts/Roboto-400.ttf'),
+  Roboto_500Medium: require('./assets/fonts/Roboto-500.ttf'),
+  Roboto_600SemiBold: require('./assets/fonts/Roboto-600.ttf'),
+  Roboto_700Bold: require('./assets/fonts/Roboto-700.ttf'),
+  Roboto_800ExtraBold: require('./assets/fonts/Roboto-800.ttf'),
+  Roboto_900Black: require('./assets/fonts/Roboto-900.ttf'),
+};
+
+SplashScreen.preventAutoHideAsync().catch((error) => {
+  console.error('Não foi possível manter a tela de abertura durante o carregamento das fontes:', error);
+});
 
 function parametrosDaUrl(url) {
   const [principal, fragmento = ''] = url.split('#');
@@ -170,12 +185,21 @@ const RelatoriosProtegida = protegerTela(Relatorios);
 const CategoriasProtegida = protegerTela(Categorias);
 
 export default function App() {
+  const [fontesCarregadas, erroFontes] = useFonts(FONTES_ROBOTO);
   const recoveryUrlPendente = useRef(null);
   const recoveryUrlProcessada = useRef(null);
   const sessaoPendente = useRef(null);
   const loginPendente = useRef(false);
   const restauracaoEmAndamento = useRef(false);
   const estadoAppAnterior = useRef(AppState.currentState);
+
+  useEffect(() => {
+    if (fontesCarregadas || erroFontes) {
+      SplashScreen.hideAsync().catch((error) => {
+        console.error('Não foi possível ocultar a tela de abertura:', error);
+      });
+    }
+  }, [fontesCarregadas, erroFontes]);
 
   const abrirHomeDaSessao = (usuario) => {
     const autenticado = {
@@ -313,6 +337,9 @@ export default function App() {
     };
   }, []);
 
+  if (erroFontes) throw erroFontes;
+  if (!fontesCarregadas) return null;
+
   return (
     <NavigationContainer
       ref={navigationRef}
@@ -346,7 +373,6 @@ export default function App() {
         <Stack.Screen name="Login" component={LoginScreen} />
         <Stack.Screen name="HomePage" component={HomePageProtegida} />
         <Stack.Screen name="LoginEmail" component={ForgotPasswordScreen} />
-        <Stack.Screen name="VerifyCodeScreen" component={VerifyCodeScreen} />
         <Stack.Screen name="ResetPassword" component={ResetPasswordScreen} />
         <Stack.Screen name="userProfile" component={UserProfileProtegida} />
         <Stack.Screen name="uploadProof" component={UploadProofProtegida} />

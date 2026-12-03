@@ -1,6 +1,7 @@
+import Text, { RobotoTextInput as TextInput } from '../robotoText.js';
 import React, { useState, useEffect } from 'react';
 import {
-  Modal, View, Text, TextInput, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, Alert,
+  Modal, View, TouchableOpacity, StyleSheet, KeyboardAvoidingView, Platform, Alert,
 } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { TIPOS_FORMA_PAGAMENTO } from '../../constants/formasPagamento.js';

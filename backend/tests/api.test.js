@@ -1156,6 +1156,7 @@ test('rotas e viagens filtram despesas pelo motorista autenticado', async () => 
       const motorista = await chamar('GET', `${endpoint}?motoristaId=${MOTORISTA_2}`, {
         token: T.motorista1,
       });
+
       assert.equal(motorista.status, 200);
       assert.deepEqual(
         motorista.json[chave].find((item) => item.id === idViagem).despesas,
@@ -1210,6 +1211,40 @@ test('rotas e viagens filtram despesas pelo motorista autenticado', async () => 
     fake.tabelas.lancamentos_financeiros = fake.tabelas.lancamentos_financeiros.filter(
       (item) => ![despesaPropria.id, despesaTerceiro.id].includes(item.id)
     );
+  }
+});
+
+test('detalhes da rota preservam receita e valores de despesas ausentes', async () => {
+  const viagensOriginais = fake.tabelas.viagens;
+  const lancamentosOriginais = fake.tabelas.lancamentos_financeiros;
+  fake.tabelas.viagens = [{
+    id: 'v-financeiro-ausente',
+    origem: 'A',
+    destino: 'B',
+    id_motorista: MOTORISTA_1,
+    status: 'EM_ANDAMENTO',
+    km_inicial: 0,
+    receita_prevista: null,
+  }];
+  fake.tabelas.lancamentos_financeiros = [{
+    id: 'l-valor-ausente',
+    id_viagem: 'v-financeiro-ausente',
+    id_usuario: MOTORISTA_1,
+    descricao: 'Despesa sem valor',
+    tipo: 'SAIDA',
+    status: 'PAGO',
+    valor: null,
+  }];
+
+  try {
+    const resposta = await chamar('GET', '/frota/rotas', { token: T.admin });
+    const rota = resposta.json.rotas.find((item) => item.id === 'v-financeiro-ausente');
+    assert.equal(resposta.status, 200);
+    assert.equal(rota.receita, null);
+    assert.equal(rota.despesas[0].valor, null);
+  } finally {
+    fake.tabelas.viagens = viagensOriginais;
+    fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
   }
 });
 
@@ -1273,24 +1308,37 @@ test('rota: motorista precisa ter perfil Motorista (P7) e o ciclo agendada → e
   assert.equal((await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: '' } })).status, 400);
   assert.equal((await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 45000 } })).status, 400);
   const hodometroAnterior = fake.tabelas.veiculos.find((v) => v.id === VEICULO).hodometro;
-  fake.tabelas.veiculos.find((v) => v.id === VEICULO).hodometro = 46301;
-  assert.equal((await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 46300 } })).status, 400);
+  fake.tabelas.veiculos.find((v) => v.id === VEICULO).hodometro = 48802;
+  assert.equal((await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 48801 } })).status, 400);
   fake.tabelas.veiculos.find((v) => v.id === VEICULO).hodometro = hodometroAnterior;
 
-  const fim = await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 46300 } });
+  const distanciaSemConfirmacao = await chamar('POST', `/frota/rotas/${id}/concluir`, {
+    token: T.motorista2,
+    corpo: { hodometroFinal: 48801 },
+  });
+  assert.equal(distanciaSemConfirmacao.status, 400);
+  assert.match(distanciaSemConfirmacao.json.erro, /Confirme/);
+
+  const fim = await chamar('POST', `/frota/rotas/${id}/concluir`, {
+    token: T.motorista2,
+    corpo: { hodometroFinal: 48801, confirmarDistanciaElevada: true },
+  });
   assert.equal(fim.status, 200);
-  assert.equal(fim.json.kmRodados, 500);
+  assert.equal(fim.json.kmRodados, 3001);
   const veiculo = fake.tabelas.veiculos.find((v) => v.id === VEICULO);
   veiculo.status = 'EM_VIAGEM';
   veiculo.hodometro = 45800;
-  const conclusaoRepetida = await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 46300 } });
+  const conclusaoRepetida = await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 48801 } });
   assert.equal(conclusaoRepetida.status, 200);
   assert.equal(conclusaoRepetida.json.jaExistente, true);
   assert.equal(veiculo.status, 'DISPONIVEL');
-  assert.equal(veiculo.hodometro, 46300);
-  assert.equal((await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 46301 } })).status, 409);
+  assert.equal(veiculo.hodometro, 48801);
+  assert.equal((await chamar('POST', `/frota/rotas/${id}/concluir`, { token: T.motorista2, corpo: { hodometroFinal: 48802 } })).status, 409);
   assert.equal(veiculo.status, 'DISPONIVEL');
-  assert.equal(veiculo.hodometro, 46300);
+  assert.equal(veiculo.hodometro, 48801);
+  const viagemDeTeste = fake.tabelas.viagens.find((item) => item.id === id);
+  viagemDeTeste.km_final = 46300;
+  veiculo.hodometro = 46300;
 });
 
 test('manutenção: agendar, iniciar (veículo em manutenção) e concluir', async () => {

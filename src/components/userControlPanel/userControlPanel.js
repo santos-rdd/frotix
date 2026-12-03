@@ -1,8 +1,8 @@
+import Text from '../robotoText.js';
 import React from 'react';
 import {
   StyleSheet,
   View,
-  Text,
   TouchableOpacity
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';

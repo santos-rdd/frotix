@@ -426,7 +426,7 @@ export async function sincronizarOperacoes(usuarioId) {
               }
             }
 
-            await concluirViagem(idRotaFinal, dados.hodometroFinal);
+            await concluirViagem(idRotaFinal, dados.hodometroFinal, dados.confirmarDistanciaElevada);
 
             await removerOperacaoSync(db, item.id);
             processadas++;

@@ -1,5 +1,6 @@
+import Text, { RobotoTextInput as TextInput } from '../robotoText.js';
 import React from 'react';
-import { View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
+import { View, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 

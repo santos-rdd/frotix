@@ -1,13 +1,12 @@
+import Text, { RobotoTextInput as TextInput } from '../../components/robotoText.js';
 import React, { useState } from 'react';
 import {
   StyleSheet,
-  Text,
   View,
   TouchableOpacity,
   ScrollView,
   Dimensions,
   Modal,
-  TextInput,
   Alert,
 } from 'react-native';
 import { Ionicons, Feather } from '@expo/vector-icons';

@@ -68,6 +68,52 @@ async function autenticarMotorista() {
   await salvarToken(`header.${payload}.signature`);
 }
 
+test('migration 006 recria a tabela GPS ausente sem apagar dados locais existentes', async () => {
+  const db = new BancoSQLiteTeste();
+  await db.execAsync(`
+    CREATE TABLE schema_migrations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      versao INTEGER NOT NULL UNIQUE,
+      nome TEXT NOT NULL,
+      aplicada_em TEXT NOT NULL
+    );
+    CREATE TABLE dados_existentes (id TEXT PRIMARY KEY, valor TEXT NOT NULL);
+    INSERT INTO dados_existentes (id, valor) VALUES ('preservado', 'nao apagar');
+  `);
+  for (let versao = 1; versao <= 5; versao++) {
+    await db.runAsync(
+      'INSERT INTO schema_migrations (versao, nome, aplicada_em) VALUES (?, ?, ?)',
+      [versao, `migration_${versao}`, new Date().toISOString()]
+    );
+  }
+
+  try {
+    await executarMigracoes(db);
+
+    const tabela = await db.getFirstAsync(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'posicoes_gps_pendentes'"
+    );
+    const indice = await db.getFirstAsync(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_posicoes_gps_usuario_viagem_data'"
+    );
+    const dado = await db.getFirstAsync(
+      'SELECT valor FROM dados_existentes WHERE id = ?',
+      ['preservado']
+    );
+    const versao = await db.getFirstAsync(
+      'SELECT versao FROM schema_migrations WHERE versao = ?',
+      [6]
+    );
+
+    assert.ok(tabela);
+    assert.ok(indice);
+    assert.equal(dado.valor, 'nao apagar');
+    assert.equal(versao.versao, 6);
+  } finally {
+    db.close();
+  }
+});
+
 function resposta(dados, status = 200) {
   return new Response(JSON.stringify(dados), {
     status,
@@ -186,11 +232,19 @@ test('conclusão offline preserva a fila GPS até confirmação por posição na
     veiculoId: 'veiculo-remoto',
   }]);
 
-  await concluirViagemOffline(USUARIO, VIAGEM, { hodometroFinal: 1100 });
+  await assert.rejects(
+    concluirViagemOffline(USUARIO, VIAGEM, { hodometroFinal: 4101 }),
+    /Confirme se o hodômetro final foi digitado corretamente/
+  );
+  await concluirViagemOffline(USUARIO, VIAGEM, {
+    hodometroFinal: 4101,
+    confirmarDistanciaElevada: true,
+  });
   assert.equal((await listarPosicoesGpsPendentes(db, USUARIO, VIAGEM)).length, 2);
 
   let respostaGps = 'rede';
   let chamadasConclusao = 0;
+  let confirmarDistanciaRecebida = false;
   let idsPersistidas = [];
   globalThis.fetch = async (url, opcoes = {}) => {
     const caminho = new URL(url).pathname;
@@ -211,6 +265,7 @@ test('conclusão offline preserva a fila GPS até confirmação por posição na
     }
     if (caminho.endsWith('/concluir')) {
       chamadasConclusao++;
+      confirmarDistanciaRecebida = JSON.parse(opcoes.body).confirmarDistanciaElevada;
       return resposta({ sucesso: true });
     }
     throw new Error(`Chamada inesperada no teste: ${caminho}`);
@@ -232,6 +287,7 @@ test('conclusão offline preserva a fila GPS até confirmação por posição na
   assert.equal(sincronizada.sucesso, true);
   assert.equal((await listarPosicoesGpsPendentes(db, USUARIO, VIAGEM)).length, 0);
   assert.equal(chamadasConclusao, 1);
+  assert.equal(confirmarDistanciaRecebida, true);
   assert.deepEqual(idsPersistidas, [posicoes[1].id]);
   assert.equal((await db.getAllAsync('SELECT * FROM sync_queue WHERE usuario_id = ?', [USUARIO])).length, 0);
 });

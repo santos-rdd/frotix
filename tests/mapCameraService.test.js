@@ -4,7 +4,15 @@ import {
   PARAMETROS_CAMERA_RASTREAMENTO,
   SCRIPT_CALCULAR_CENTRO_CAMERA,
   SCRIPT_DECISOR_CAMERA_RASTREAMENTO,
+  SCRIPT_INTERACAO_MAPA,
+  SCRIPT_RECENTRALIZAR_MAPA_GESTAO,
 } from '../src/services/mapCameraService.js';
+import {
+  filtrarRotasAtivas,
+  montarMarcadoresRota,
+  obterPontosRecentralizacao,
+  selecionarPosicoesAtuaisValidas,
+} from '../src/services/mapPresentationService.js';
 
 const decidirCameraRastreamento = new Function(
   'PARAMETROS_CAMERA_RASTREAMENTO',
@@ -159,4 +167,192 @@ test('câmera automática não acompanha individualmente o modo de monitoramento
     ),
     { acao: 'ignorar', motivo: 'monitoramento_coletivo' }
   );
+});
+
+test('gestão seleciona somente a posição GPS mais recente ainda válida', () => {
+  const posicoes = selecionarPosicoesAtuaisValidas([
+    {
+      viagemId: 'viagem-1',
+      latitude: -25.4,
+      longitude: -49.2,
+      registrada_em: new Date(agora - 20_000).toISOString(),
+      precisao_m: 12,
+    },
+    {
+      viagemId: 'viagem-1',
+      latitude: -19.9,
+      longitude: -43.9,
+      registrada_em: new Date(agora - 5_000).toISOString(),
+      precisao_m: 15,
+    },
+    {
+      viagemId: 'viagem-2',
+      latitude: -23.5,
+      longitude: -46.6,
+      registrada_em: new Date(agora - 2_000).toISOString(),
+      precisao_m: 101,
+    },
+  ], agora);
+
+  assert.equal(posicoes.length, 1);
+  assert.equal(posicoes[0].viagemId, 'viagem-1');
+  assert.equal(posicoes[0].latitude, -19.9);
+});
+
+test('origem original permanece referência e destino usa o fim da geometria', () => {
+  const rota = {
+    id: 'viagem-atual',
+    destino: 'Santos - SP',
+    coordenadas: [[-19.9, -43.9], [-23.96, -46.33]],
+  };
+  const origem = {
+    id: 'viagem-atual',
+    origem: 'Curitiba - PR',
+    coordenadas: [-25.4284, -49.2731],
+  };
+
+  assert.deepEqual(
+    montarMarcadoresRota([rota], [origem]),
+    [
+      {
+        id: 'origem:viagem-atual',
+        tipo: 'origem',
+        coordenadas: [-25.4284, -49.2731],
+        rotulo: 'Origem: Curitiba - PR',
+      },
+      {
+        id: 'destino:viagem-atual',
+        tipo: 'destino',
+        coordenadas: [-23.96, -46.33],
+        rotulo: 'Destino: Santos - SP',
+      },
+    ]
+  );
+});
+
+test('motorista mantém um único marcador de chegada no fim da rota recalculada', () => {
+  const primeiraRota = {
+    id: 'viagem-1',
+    destino: 'Santos - SP',
+    coordenadas: [[-23.55, -46.63], [-23.96, -46.33]],
+  };
+  const rotaRecalculada = {
+    ...primeiraRota,
+    coordenadas: [[-23.5, -46.6], [-23.96, -46.33]],
+  };
+
+  const primeiraAtualizacao = montarMarcadoresRota([primeiraRota], [], true);
+  const segundaAtualizacao = montarMarcadoresRota([rotaRecalculada], [], true);
+
+  assert.equal(primeiraAtualizacao.length, 1);
+  assert.equal(segundaAtualizacao.length, 1);
+  assert.equal(segundaAtualizacao[0].tipo, 'destino');
+  assert.deepEqual(segundaAtualizacao[0].coordenadas, [-23.96, -46.33]);
+});
+
+test('pontos de recentralização usam somente a viagem ativa e dados GPS válidos', () => {
+  const pontos = obterPontosRecentralizacao({
+    idsAtivos: ['selecionada'],
+    rotas: [
+      { id: 'selecionada', coordenadas: [[-19.9, -43.9], [-23.96, -46.33]] },
+      { id: 'anterior', coordenadas: [[-25.4, -49.2], [-23.5, -46.6]] },
+    ],
+    origensReferencia: [
+      { id: 'selecionada', coordenadas: [-25.4284, -49.2731] },
+      { id: 'anterior', coordenadas: [-30.03, -51.21] },
+    ],
+    posicoes: [
+      { viagemId: 'selecionada', latitude: -19.9, longitude: -43.9 },
+      { viagemId: 'anterior', latitude: -30.03, longitude: -51.21 },
+      { viagemId: 'selecionada', latitude: 91, longitude: 0 },
+    ],
+  });
+
+  assert.deepEqual(pontos, [
+    [-19.9, -43.9],
+    [-23.96, -46.33],
+    [-25.4284, -49.2731],
+  ]);
+});
+
+test('trocar a viagem ou motorista descarta rotas e pontos anteriores', () => {
+  const viagensSelecionadas = [{
+    id: 'viagem-atual',
+    motoristaId: 'motorista-atual',
+    destino: 'Santos - SP',
+    posicao: { latitude: -23.5, longitude: -46.6 },
+  }];
+  const rotas = filtrarRotasAtivas([
+    {
+      id: 'viagem-atual',
+      motoristaId: 'motorista-anterior',
+      coordenadas: [[-25.4, -49.2], [-23.96, -46.33]],
+    },
+    {
+      id: 'viagem-anterior',
+      motoristaId: 'motorista-atual',
+      coordenadas: [[-30.03, -51.21], [-23.96, -46.33]],
+    },
+    {
+      id: 'viagem-atual',
+      motoristaId: 'motorista-atual',
+      coordenadas: [[-23.5, -46.6], [-23.96, -46.33]],
+    },
+  ], viagensSelecionadas);
+
+  assert.equal(rotas.length, 1);
+  assert.deepEqual(rotas[0].coordenadas[0], [-23.5, -46.6]);
+});
+
+test('recentralização da gestão enquadra os pontos com limite amplo de zoom', () => {
+  let enquadramento;
+  const mapaFalso = {
+    fitBounds: (pontos, opcoes) => { enquadramento = { pontos, opcoes }; },
+    setView: () => assert.fail('não deveria aproximar para uma única rua'),
+  };
+  const recentralizar = new Function(
+    'mapa',
+    'L',
+    'executarMovimentoProgramatico',
+    `let usuarioMoveuMapa = true;
+     let enquadramentoComPosicaoFeito = false;
+     ${SCRIPT_RECENTRALIZAR_MAPA_GESTAO}
+     return recentralizarMapaGestao;`
+  )(
+    mapaFalso,
+    { latLngBounds: (pontos) => pontos },
+    (acao) => acao()
+  );
+  const pontos = [[-25.4284, -49.2731], [-19.9, -43.9], [-23.96, -46.33]];
+
+  assert.equal(recentralizar(pontos), true);
+  assert.deepEqual(enquadramento, {
+    pontos,
+    opcoes: { padding: [50, 50], maxZoom: 15 },
+  });
+});
+
+test('gestos no mapa bloqueiam a rolagem pai até o último ponteiro ser liberado', () => {
+  const eventosMapa = {};
+  const eventosJanela = {};
+  const elementoMapa = {
+    addEventListener: (tipo, callback) => { eventosMapa[tipo] = callback; },
+  };
+  const janela = {
+    PointerEvent: function PointerEvent() {},
+    addEventListener: (tipo, callback) => { eventosJanela[tipo] = callback; },
+  };
+  const interacoes = [];
+  const conectar = new Function(
+    `${SCRIPT_INTERACAO_MAPA}; return conectarInteracaoMapa;`
+  )();
+
+  conectar(elementoMapa, janela, (ativa) => interacoes.push(ativa));
+  eventosMapa.pointerdown({ pointerId: 1 });
+  eventosMapa.pointerdown({ pointerId: 2 });
+  eventosJanela.pointerup({ pointerId: 1 });
+  assert.deepEqual(interacoes, [true]);
+  eventosJanela.pointerup({ pointerId: 2 });
+
+  assert.deepEqual(interacoes, [true, false]);
 });

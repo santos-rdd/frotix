@@ -1,6 +1,7 @@
+import Text, { RobotoTextInput as TextInput } from '../../components/robotoText.js';
 import React, { useState, useEffect } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet, Alert, KeyboardAvoidingView, Platform,
+  View, TouchableOpacity, ScrollView, StyleSheet, Alert, KeyboardAvoidingView, Platform,
 } from 'react-native';
 
 import ScreenHeader from '../../components/screenHeader/screenHeader.js';
@@ -186,13 +187,24 @@ export default function Viagens({ navigation, route }) {
     }
   };
 
-  const fecharViagem = async (viagem) => {
+  const fecharViagem = async (viagem, confirmarDistanciaElevada = false) => {
     const texto = hodometrosFinais[viagem.id];
     const final = Number(texto);
     const erroHodometro = !texto
       ? { mensagem: `Informe um valor maior que ${formatarKm(viagem.hodometroInicial)}.` }
-      : validarHodometroFinal(viagem.hodometroInicial, final);
+      : validarHodometroFinal(viagem.hodometroInicial, final, { confirmarDistanciaElevada });
     if (erroHodometro) {
+      if (erroHodometro.confirmacaoNecessaria) {
+        Alert.alert(
+          'Confirmar distância da viagem',
+          erroHodometro.mensagem,
+          [
+            { text: 'Corrigir', style: 'cancel' },
+            { text: 'Confirmar', onPress: () => fecharViagem(viagem, true) },
+          ]
+        );
+        return;
+      }
       Alert.alert('Hodômetro final inválido', erroHodometro.mensagem);
       return;
     }
@@ -210,7 +222,7 @@ export default function Viagens({ navigation, route }) {
             : 'Não foi possível sincronizar as posições GPS antes de concluir a viagem.');
         }
       }
-      await concluirViagem(viagem.id, final);
+      await concluirViagem(viagem.id, final, confirmarDistanciaElevada);
       setHodometrosFinais({ ...hodometrosFinais, [viagem.id]: '' });
       await recarregar();
     } catch (e) {
@@ -221,7 +233,7 @@ export default function Viagens({ navigation, route }) {
           const uLogado = await obterUsuarioLogado();
           const uId = uLogado?.id || uLogado?.sub || usuario?.id;
           if (uId) {
-            await concluirViagemOffline(uId, viagem.id, { hodometroFinal: final });
+            await concluirViagemOffline(uId, viagem.id, { hodometroFinal: final, confirmarDistanciaElevada });
             setHodometrosFinais({ ...hodometrosFinais, [viagem.id]: '' });
             await recarregar();
             Alert.alert(

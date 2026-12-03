@@ -1,3 +1,4 @@
+import Text from '../../components/robotoText.js';
 import React, { useState, useRef, useCallback } from 'react';
 import { GoogleSignin } from '@react-native-google-signin/google-signin';
 import { CommonActions, useFocusEffect } from '@react-navigation/native';
@@ -5,7 +6,6 @@ import {
   StyleSheet,
   View,
   Image,
-  Text,
   ScrollView,
   TouchableOpacity,
   Dimensions,
@@ -64,6 +64,7 @@ export default function HomePage({ navigation, route }) {
 function HomePageOutrosPerfis({ navigation, route }) {
   const [selectedQuickAction, setSelectedQuickAction] = useState(null);
   const [viagemSelecionada, setViagemSelecionada] = useState(null);
+  const [mapaEmInteracao, setMapaEmInteracao] = useState(false);
 
   const [isSliderVisible, setIsSliderVisible] = useState(false);
   const [actionType, setActionType] = useState('entrada');
@@ -186,6 +187,8 @@ function HomePageOutrosPerfis({ navigation, route }) {
       <ScrollView 
         style={styles.container}
         contentContainerStyle={styles.contentContainer}
+        nestedScrollEnabled
+        scrollEnabled={!mapaEmInteracao}
       >
         <View style={styles.header}>
           <View>
@@ -273,6 +276,7 @@ function HomePageOutrosPerfis({ navigation, route }) {
             />
             <RegistrarHodometroButton
               viagem={viagemSelecionada}
+              onMapInteractionChange={setMapaEmInteracao}
               onButtonPress={() => navigation.navigate('Viagens', { usuario })}
             />
           </View>

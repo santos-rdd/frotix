@@ -1,5 +1,6 @@
+import Text from '../../components/robotoText.js';
 import React, { useState } from 'react';
-import { Text, ScrollView, StyleSheet } from 'react-native';
+import { ScrollView, StyleSheet } from 'react-native';
 
 import ScreenHeader from '../../components/screenHeader/screenHeader.js';
 import FilterSearchBar from '../../components/filterSearchBar/filterSearchBar.js';

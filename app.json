@@ -27,7 +27,7 @@
         "expo-navigation-bar",
         {
           "backgroundColor": "#121212",
-          "barStyle": "light"
+          "style": "light"
         }
       ],
       "@react-native-google-signin/google-signin",
@@ -52,7 +52,9 @@
           "isIosBackgroundLocationEnabled": false
         }
       ],
-      "expo-sqlite"
+      "expo-sqlite",
+      "expo-font",
+      "expo-splash-screen"
     ]
   }
 }
