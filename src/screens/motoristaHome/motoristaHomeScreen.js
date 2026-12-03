@@ -43,6 +43,7 @@ import {
 
 import { obterUsuarioLogado } from '../../services/api.js';
 import {
+  iniciarMonitorSincronizacaoGps,
   iniciarRastreamentoGps,
   sincronizarPosicoesGpsPendentes,
 } from '../../services/rastreamentoGpsService.js';
@@ -349,6 +350,13 @@ export default function MotoristaHomeScreen(props) {
         });
       }
     }, [usuarioId])
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!usuarioId || Number(usuarioRole) !== 4) return undefined;
+      return iniciarMonitorSincronizacaoGps(usuarioId);
+    }, [usuarioId, usuarioRole])
   );
 
   const rotaEmDestaque =

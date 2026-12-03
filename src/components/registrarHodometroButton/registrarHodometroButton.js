@@ -23,18 +23,72 @@ import {
   SCRIPT_RECENTRALIZAR_MAPA_GESTAO,
 } from '../../services/mapCameraService.js';
 import {
+  classificarPosicaoGps,
+  formatarAtrasoSincronizacaoGps,
+  formatarHorarioPosicaoGps,
+  formatarIdadePosicaoGps,
   filtrarRotasAtivas,
   montarMarcadoresRota,
   obterPontosRecentralizacao,
+  selecionarUltimasPosicoesConhecidas,
   selecionarPosicoesAtuaisValidas,
 } from '../../services/mapPresentationService.js';
 
 const { width } = Dimensions.get('window');
 const MAP_WIDTH = width - 40;
 const MAP_HEIGHT = 480;
-const MENSAGEM_POSICAO_AUSENTE = 'O motorista ainda não iniciou o rastreamento ou não concedeu permissão para acessar sua localização. Isso também pode ocorrer se ele ainda não iniciou a viagem ou se o aplicativo ainda não conseguiu obter a primeira posição GPS.';
+const MENSAGEM_POSICAO_AUSENTE = 'Ainda não há uma posição GPS registrada pelo servidor para esta viagem. O rastreamento pode não ter sido iniciado ou o dispositivo ainda pode não ter sincronizado uma posição.';
 const MENSAGEM_CONSULTANDO_POSICOES = 'Consultando posições GPS...';
+const MENSAGEM_SEM_VIAGENS_ATIVAS = 'Não há viagens em andamento para monitorar.';
 
+function mensagemStatusPosicaoGps(estado, motoristaAssociado) {
+  if (!motoristaAssociado) return 'Esta viagem não possui motorista associado.';
+  if (estado.estado === 'sem_posicao') return MENSAGEM_POSICAO_AUSENTE;
+  if (estado.estado === 'motorista_divergente') {
+    return 'A posição GPS está vinculada a um motorista diferente do associado à viagem e não será exibida.';
+  }
+  if (estado.estado === 'coordenadas_invalidas') {
+    return 'O último registro da viagem não contém coordenadas GPS válidas.';
+  }
+  if (estado.estado === 'horario_indisponivel' || estado.estado === 'horario_futuro') {
+    return 'O horário do registro está indisponível ou inválido; não é possível confirmar se esta posição ainda é atual.';
+  }
+
+  const horario = formatarHorarioPosicaoGps(estado.timestamp);
+  const idade = formatarIdadePosicaoGps(estado.idadeMs);
+  const registro = `Última posição registrada em ${horario} (${idade}).`;
+  const atraso = formatarAtrasoSincronizacaoGps(estado.atrasoTransmissaoMs);
+  const diagnosticoAtraso = atraso
+    ? ` O servidor recebeu esse registro com atraso de ${atraso}.`
+    : '';
+  if (estado.estado === 'desatualizada') {
+    return `${registro} Este é o último local conhecido e não confirma a localização atual.${diagnosticoAtraso}`;
+  }
+  if (estado.estado === 'fora_limite_recalculo') {
+    return `${registro} Posição ainda recente, mas fora do limite de 90 segundos para recálculo da rota.${diagnosticoAtraso}`;
+  }
+  if (!estado.precisaoAceita) {
+    const motivo = Number.isFinite(estado.precisao)
+      ? `Precisão acima do limite de 100 m (${Math.round(estado.precisao)} m).`
+      : 'Precisão GPS indisponível.';
+    return `${registro} ${motivo} A posição não foi usada para recalcular a rota.${diagnosticoAtraso}`;
+  }
+  return `${registro}${diagnosticoAtraso}`;
+}
+
+function rotuloStatusPosicaoGps(estado, modoMotorista, motoristaAssociado) {
+  if (!motoristaAssociado) return 'SEM MOTORISTA';
+  if (estado.estado === 'desatualizada') return 'POSIÇÃO DESATUALIZADA';
+  if (estado.estado === 'fora_limite_recalculo') return 'POSIÇÃO RECENTE';
+  if (estado.estado === 'horario_indisponivel' || estado.estado === 'horario_futuro') {
+    return 'HORÁRIO INDISPONÍVEL';
+  }
+  if (estado.estado === 'coordenadas_invalidas') return 'COORDENADAS INVÁLIDAS';
+  if (estado.estado === 'motorista_divergente') return 'MOTORISTA DIVERGENTE';
+  if (estado.estado === 'sem_posicao') return 'SEM POSIÇÃO GPS';
+  if (!estado.precisaoAceita) return 'PRECISÃO INSUFICIENTE';
+  return modoMotorista ? 'GPS DA VIAGEM' : 'LOCALIZAÇÃO ATUAL';
+}
 
 function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
   const parametrosCamera = JSON.stringify(PARAMETROS_CAMERA_RASTREAMENTO);
@@ -226,11 +280,13 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
     }
 
     function atualizarPosicoes(coordenadas) {
-      if (!Array.isArray(coordenadas) || coordenadas.length === 0) return;
+      if (!Array.isArray(coordenadas)) return;
       const validas = coordenadas.filter((p) =>
         Number.isFinite(p.latitude) && p.latitude >= -90 && p.latitude <= 90 &&
         Number.isFinite(p.longitude) && p.longitude >= -180 && p.longitude <= 180
       );
+      marcadores.clearLayers();
+      ultimaPosicao = null;
       if (validas.length === 0) return;
 
       const posicoesComData = validas.filter((posicao) =>
@@ -246,7 +302,6 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
 
       garantirMapa([validas[0].latitude, validas[0].longitude]);
 
-      marcadores.clearLayers();
       validas.forEach((posicao) => {
         const rotulo = document.createElement('span');
         rotulo.textContent = posicao.rotulo || 'Posição GPS registrada';
@@ -485,6 +540,7 @@ export default function MapCardWithButton({
                 destino: viagemAtiva.destino,
                 motorista: viagemAtiva.motorista,
                 placa: viagemAtiva.placa,
+                temPosicaoGps: Boolean(posicao),
                 latitude: posicao?.latitude ?? null,
                 longitude: posicao?.longitude ?? null,
                 registrada_em: posicao?.registrada_em ?? null,
@@ -537,32 +593,33 @@ export default function MapCardWithButton({
     );
   }, [modoMotorista, monitorarTodas, posicaoLocal, posicoesRemotas, viagem]);
 
+  const posicoesConhecidas = useMemo(
+    () => modoMotorista ? posicoes : selecionarUltimasPosicoesConhecidas(posicoes),
+    [modoMotorista, posicoes]
+  );
   const posicoesValidadas = useMemo(
-    () => modoMotorista ? posicoes : selecionarPosicoesAtuaisValidas(posicoes, agora),
-    [agora, modoMotorista, posicoes]
+    () => modoMotorista ? posicoesConhecidas : selecionarPosicoesAtuaisValidas(posicoesConhecidas, agora),
+    [agora, modoMotorista, posicoesConhecidas]
   );
 
   const coordenadas = useMemo(
-    () => posicoesValidadas
-      .filter((posicao) =>
-        posicao.latitude !== null &&
-        posicao.latitude !== undefined &&
-        posicao.longitude !== null &&
-        posicao.longitude !== undefined &&
-        Number.isFinite(Number(posicao.latitude)) &&
-        Number.isFinite(Number(posicao.longitude))
-      )
-      .map((posicao) => ({
-        latitude: Number(posicao.latitude),
-        longitude: Number(posicao.longitude),
-        registradaEm: posicao.registrada_em || posicao.registradaEm || posicao.timestamp || null,
-        precisao: posicao.precisao ?? posicao.precisao_m ?? posicao.accuracy ?? null,
-        viagemId: posicao.viagemId || posicao.id_viagem || viagem?.id || null,
-        rotulo: modoMotorista
-          ? 'Sua posição GPS'
-          : [posicao.motorista, posicao.placa, posicao.origem, posicao.destino].filter(Boolean).join(' · '),
-      })),
-    [modoMotorista, posicoesValidadas, viagem?.id]
+    () => posicoesConhecidas
+      .map((posicao) => {
+        const estado = classificarPosicaoGps(posicao, agora);
+        if (!estado.coordenadas || estado.estado === 'motorista_divergente') return null;
+        return {
+          ...estado.coordenadas,
+          registradaEm: posicao.registrada_em || posicao.registradaEm || posicao.timestamp || null,
+          recebida_em: posicao.recebida_em || posicao.recebidaEm || null,
+          precisao: posicao.precisao ?? posicao.precisao_m ?? posicao.accuracy ?? null,
+          viagemId: posicao.viagemId || posicao.id_viagem || viagem?.id || null,
+          rotulo: modoMotorista
+            ? 'Sua posição GPS'
+            : [posicao.motorista, posicao.placa, posicao.origem, posicao.destino].filter(Boolean).join(' · '),
+        };
+      })
+      .filter(Boolean),
+    [agora, modoMotorista, posicoesConhecidas, viagem?.id]
   );
   const viagensComTrajeto = useMemo(() => {
     const viagens = monitorarTodas
@@ -612,9 +669,7 @@ export default function MapCardWithButton({
     }))
   );
   const chaveOrigens = JSON.stringify(
-    viagensComTrajeto
-      .filter((item) => item.posicao)
-      .map(({ id, origem }) => [id, String(origem ?? '').trim()])
+    viagensComTrajeto.map(({ id, origem }) => [id, String(origem ?? '').trim()])
   );
 
   useEffect(() => {
@@ -833,11 +888,22 @@ export default function MapCardWithButton({
     }).replace(/</g, '\\u003c')}); true;`,
     [coordenadas, marcadoresRota, rotasAtivas]
   );
-  const posicoesDesatualizadas = posicoes.filter((posicao) => {
-    if (posicao.latitude == null || posicao.longitude == null) return false;
-    const registrada = Date.parse(posicao.registrada_em || posicao.registradaEm);
-    return !Number.isFinite(registrada) || agora - registrada > 120_000;
-  });
+  const estadosPosicoes = posicoes.map((posicao) => ({
+    posicao,
+    estado: classificarPosicaoGps(posicao, agora),
+  }));
+  const posicoesDesatualizadas = estadosPosicoes.filter(
+    ({ estado }) => estado.estado === 'desatualizada'
+  );
+  const viagemSemMotorista = !Boolean(viagem?.motoristaId ?? viagem?.id_motorista);
+  const posicaoSelecionada = posicoesConhecidas.find((posicao) =>
+    String(posicao.viagemId || posicao.id_viagem || posicao.viagem_id || '') === String(viagem?.id || '')
+  ) || (modoMotorista ? posicoesConhecidas[0] : null);
+  const estadoPosicaoSelecionada = classificarPosicaoGps(posicaoSelecionada, agora);
+  const textoStatusPosicao = mensagemStatusPosicaoGps(
+    estadoPosicaoSelecionada,
+    !viagemSemMotorista
+  );
   const temTrajetoPlanejado = rotasAtivas.some(
     (rota) => Array.isArray(rota.coordenadas) && rota.coordenadas.length >= 2
   );
@@ -984,13 +1050,19 @@ export default function MapCardWithButton({
           <View style={styles.hudOverlay} pointerEvents="box-none">
             <View style={styles.hudHeaderRow}>
               <View style={styles.statusBadge}>
-                <View style={styles.liveDot} />
-                <Text style={styles.statusText}>
-                  {posicoesDesatualizadas.length
-                    ? 'ÚLTIMA POSIÇÃO'
-                    : modoMotorista
-                      ? 'GPS DA VIAGEM'
-                      : 'LOCALIZAÇÃO ATUAL'}
+                <View style={[
+                  styles.liveDot,
+                  estadoPosicaoSelecionada.estado === 'desatualizada' && styles.staleStatusIndicator,
+                ]} />
+                <Text style={[
+                  styles.statusText,
+                  estadoPosicaoSelecionada.estado === 'desatualizada' && styles.staleStatusText,
+                ]}>
+                  {rotuloStatusPosicaoGps(
+                    estadoPosicaoSelecionada,
+                    modoMotorista,
+                    !viagemSemMotorista
+                  )}
                 </Text>
               </View>
               <Text style={styles.plateText}>{viagem.placa || 'Sem veículo'}</Text>
@@ -998,7 +1070,7 @@ export default function MapCardWithButton({
             {!monitorarTodas ? botaoRecentralizar : null}
 
             <Text style={styles.driverNameText} numberOfLines={1}>
-              Motorista: {viagem.motorista || 'Motorista'}
+              Motorista: {viagemSemMotorista ? 'Não associado' : viagem.motorista || 'Motorista'}
             </Text>
 
             <Text style={styles.routeText} numberOfLines={1}>
@@ -1007,11 +1079,14 @@ export default function MapCardWithButton({
             {erroRastreamento || erroMapa ? (
               <Text style={styles.routeText} numberOfLines={2}>{erroRastreamento || erroMapa}</Text>
             ) : !modoMotorista && !monitorarTodas && coordenadas.length === 0 ? (
-              <Text style={styles.routeText}>{mensagemPosicoesVazias}</Text>
+              <Text style={styles.routeText}>{textoStatusPosicao}</Text>
             ) : null}
-            {posicoesDesatualizadas.length > 0 ? (
-              <Text style={styles.routeText} numberOfLines={2}>
-                {modoMotorista ? 'Última posição GPS sem atualização recente.' : 'Última posição sem atualização recente.'}
+            {coordenadas.length > 0 ? (
+              <Text
+                style={estadoPosicaoSelecionada.estado === 'desatualizada' ? styles.stalePositionText : styles.routeText}
+                numberOfLines={3}
+              >
+                {textoStatusPosicao}
               </Text>
             ) : null}
           </View>
@@ -1028,12 +1103,34 @@ export default function MapCardWithButton({
             </View>
             {botaoRecentralizar}
             {erroMapa ? <Text style={styles.routeText}>{erroMapa}</Text> : null}
-            {!erroMapa && coordenadas.length === 0 ? (
-              <Text style={styles.routeText}>{mensagemPosicoesVazias}</Text>
+            {!erroMapa && coordenadas.length === 0 && !estadosPosicoes.some(({ estado }) => estado.estado === 'sem_posicao') ? (
+              <Text style={styles.routeText}>
+                {estadosPosicoes.length === 0 ? MENSAGEM_SEM_VIAGENS_ATIVAS : mensagemPosicoesVazias}
+              </Text>
             ) : null}
             {posicoesDesatualizadas.length > 0 ? (
-              <Text style={styles.routeText} numberOfLines={2}>
-                {posicoesDesatualizadas.length} posição(ões) sem atualização recente.
+              <Text style={styles.stalePositionText} numberOfLines={2}>
+                {posicoesDesatualizadas.length} posição(ões) desatualizada(s). Os marcadores mostram o último local conhecido, que pode não ser o atual.
+              </Text>
+            ) : null}
+            {estadosPosicoes.some(({ estado }) => estado.estado === 'sem_posicao') ? (
+              <Text style={styles.routeText}>
+                {estadosPosicoes.filter(({ estado }) => estado.estado === 'sem_posicao').length} viagem(ns) sem posição GPS recebida pelo servidor.
+              </Text>
+            ) : null}
+            {posicoes.some((posicao) => !(posicao.motoristaId ?? posicao.id_motorista)) ? (
+              <Text style={styles.routeText}>
+                {posicoes.filter((posicao) => !(posicao.motoristaId ?? posicao.id_motorista)).length} viagem(ns) sem motorista associado.
+              </Text>
+            ) : null}
+            {estadosPosicoes.some(({ estado }) => estado.estado === 'coordenadas_invalidas') ? (
+              <Text style={styles.routeText}>
+                {estadosPosicoes.filter(({ estado }) => estado.estado === 'coordenadas_invalidas').length} posição(ões) sem coordenadas válidas.
+              </Text>
+            ) : null}
+            {estadosPosicoes.some(({ estado }) => estado.estado === 'motorista_divergente') ? (
+              <Text style={styles.routeText}>
+                {estadosPosicoes.filter(({ estado }) => estado.estado === 'motorista_divergente').length} posição(ões) vinculada(s) a outro motorista.
               </Text>
             ) : null}
           </View>
@@ -1114,6 +1211,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.8,
   },
+  staleStatusIndicator: { backgroundColor: '#EF4444' },
+  staleStatusText: { color: '#EF4444' },
   plateText: {
     color: 'rgba(255, 255, 255, 0.8)',
     fontSize: 12,
@@ -1131,6 +1230,11 @@ const styles = StyleSheet.create({
   },
   routeText: {
     color: 'rgba(255, 255, 255, 0.85)',
+    fontSize: 13,
+    marginTop: 2,
+  },
+  stalePositionText: {
+    color: '#EF4444',
     fontSize: 13,
     marginTop: 2,
   },

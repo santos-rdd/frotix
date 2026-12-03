@@ -1,9 +1,15 @@
+import {
+  LIMITE_IDADE_RECALCULO_ROTA_MS,
+  LIMITE_PRECISAO_ROTA_METROS,
+  TOLERANCIA_HORARIO_FUTURO_MS,
+} from './gpsPositionPolicy.js';
+
 export const PARAMETROS_CAMERA_RASTREAMENTO = Object.freeze({
   zoom: 16,
   deslocamentoVerticalRelativo: 0.14,
-  idadeMaximaPosicaoMs: 90_000,
-  toleranciaHorarioFuturoMs: 5_000,
-  precisaoMaximaMetros: 100,
+  idadeMaximaPosicaoMs: LIMITE_IDADE_RECALCULO_ROTA_MS,
+  toleranciaHorarioFuturoMs: TOLERANCIA_HORARIO_FUTURO_MS,
+  precisaoMaximaMetros: LIMITE_PRECISAO_ROTA_METROS,
   distanciaMinimaMovimentoMetros: 20,
   pausaManualMs: 60_000,
   duracaoAnimacaoSegundos: 0.65,

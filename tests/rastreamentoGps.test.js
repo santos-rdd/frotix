@@ -12,7 +12,9 @@ import { concluirViagemOffline } from '../src/services/localDataService.js';
 import { definirSecureStore, salvarToken } from '../src/services/api.js';
 import { sincronizarOperacoes } from '../src/services/syncService.js';
 import {
+  definirModuloNetInfo,
   definirModuloLocation,
+  iniciarMonitorSincronizacaoGps,
   iniciarRastreamentoGps,
 } from '../src/services/rastreamentoGpsService.js';
 
@@ -290,4 +292,72 @@ test('conclusão offline preserva a fila GPS até confirmação por posição na
   assert.equal(confirmarDistanciaRecebida, true);
   assert.deepEqual(idsPersistidas, [posicoes[1].id]);
   assert.equal((await db.getAllAsync('SELECT * FROM sync_queue WHERE usuario_id = ?', [USUARIO])).length, 0);
+});
+
+test('fila GPS pendente sincroniza após reconexão sem depender de nova amostra', async (contexto) => {
+  const db = await criarBanco();
+  await autenticarMotorista();
+  const fetchOriginal = globalThis.fetch;
+  contexto.after(() => {
+    globalThis.fetch = fetchOriginal;
+    definirModuloNetInfo(null);
+    definirInstanciaBanco(null);
+    db.close();
+  });
+
+  const posicao = {
+    id: 'c2000000-0000-0000-0000-000000000021',
+    usuarioId: USUARIO,
+    viagemId: VIAGEM,
+    latitude: -23.5,
+    longitude: -46.5,
+    precisao: 5,
+    velocidade: 2,
+    registradaEm: new Date().toISOString(),
+    criadoEm: new Date().toISOString(),
+  };
+  await salvarPosicaoGpsPendente(db, posicao);
+
+  let notificarConexao;
+  let requisições = 0;
+  let cabecalhoAutorizacao;
+  globalThis.fetch = async (url, opcoes = {}) => {
+    const caminho = new URL(url).pathname;
+    if (caminho === '/') return resposta({ sucesso: true });
+    if (caminho.endsWith('/posicoes')) {
+      requisições++;
+      cabecalhoAutorizacao = opcoes.headers?.Authorization;
+      const corpo = JSON.parse(opcoes.body);
+      assert.equal(corpo.posicoes[0].id, posicao.id);
+      assert.equal(corpo.posicoes[0].registradaEm, posicao.registradaEm);
+      return resposta({ sucesso: true, persistidas: [posicao.id], naoPersistidas: [] });
+    }
+    throw new Error(`Chamada inesperada no teste: ${caminho}`);
+  };
+  definirModuloNetInfo({
+    addEventListener(callback) {
+      notificarConexao = callback;
+      return () => {};
+    },
+  });
+
+  const parar = iniciarMonitorSincronizacaoGps(USUARIO);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    notificarConexao({ isConnected: false, isInternetReachable: false });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(requisições, 0);
+
+    notificarConexao({ isConnected: true, isInternetReachable: true });
+    for (let tentativa = 0; tentativa < 40; tentativa++) {
+      if ((await listarPosicoesGpsPendentes(db, USUARIO, VIAGEM)).length === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    assert.equal(requisições, 1);
+    assert.match(cabecalhoAutorizacao, /^Bearer /);
+    assert.equal((await listarPosicoesGpsPendentes(db, USUARIO, VIAGEM)).length, 0);
+  } finally {
+    parar();
+  }
 });

@@ -682,7 +682,7 @@ export async function listarPosicoesViagem(req, res) {
     const resultados = await Promise.all(viagensAtivas.map(async (viagem) => {
       const { data: posicao, error } = await supabase
         .from('posicoes_viagem')
-        .select('id, id_motorista, id_viagem, latitude, longitude, precisao_m, velocidade_ms, registrada_em')
+        .select('id, id_motorista, id_viagem, latitude, longitude, precisao_m, velocidade_ms, registrada_em, recebida_em')
         .eq('id_viagem', viagem.id)
         .order('registrada_em', { ascending: false })
         .limit(1)

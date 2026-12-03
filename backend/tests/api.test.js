@@ -1032,6 +1032,78 @@ test('GPS aceita sincronização tardia apenas para posições capturadas antes 
   }
 });
 
+test('Admin e gestor recebem a última posição por registrada_em com motorista e horário de recebimento', async () => {
+  const viagemId = 'd0000000-0000-0000-0000-000000000005';
+  const viagemSemPosicaoId = 'd0000000-0000-0000-0000-000000000006';
+  const registradaAntiga = new Date(Date.now() - 10 * 60_000).toISOString();
+  const registradaRecente = new Date(Date.now() - 5 * 60_000).toISOString();
+  const recebidaAntiga = new Date(Date.now() - 4 * 60_000).toISOString();
+  const recebidaRecente = new Date().toISOString();
+  fake.tabelas.viagens.push({
+    id: viagemId,
+    id_motorista: MOTORISTA_1,
+    id_veiculo: VEICULO,
+    status: 'EM_ANDAMENTO',
+    iniciada_em: new Date(Date.now() - 15 * 60_000).toISOString(),
+    origem: 'Campinas',
+    destino: 'Santos',
+  }, {
+    id: viagemSemPosicaoId,
+    id_motorista: MOTORISTA_2,
+    id_veiculo: VEICULO,
+    status: 'EM_ANDAMENTO',
+    iniciada_em: new Date(Date.now() - 15 * 60_000).toISOString(),
+  });
+  fake.tabelas.posicoes_viagem.push(
+    {
+      id: randomUUID(),
+      id_motorista: MOTORISTA_1,
+      id_viagem: viagemId,
+      latitude: -23.6,
+      longitude: -46.7,
+      registrada_em: registradaAntiga,
+      recebida_em: recebidaRecente,
+    },
+    {
+      id: randomUUID(),
+      id_motorista: MOTORISTA_1,
+      id_viagem: viagemId,
+      latitude: -23.5,
+      longitude: -46.6,
+      registrada_em: registradaRecente,
+      recebida_em: recebidaAntiga,
+    }
+  );
+
+  try {
+    for (const tokenGestao of [T.admin, T.gestor]) {
+      const resposta = await chamar('GET', `/frota/posicoes?viagemId=${viagemId}`, {
+        token: tokenGestao,
+      });
+      assert.equal(resposta.status, 200);
+      assert.equal(resposta.json.posicoes.length, 1);
+      assert.equal(resposta.json.posicoes[0].latitude, -23.5);
+      assert.equal(resposta.json.posicoes[0].registrada_em, registradaRecente);
+      assert.equal(resposta.json.posicoes[0].recebida_em, recebidaAntiga);
+      assert.equal(resposta.json.posicoes[0].id_motorista, MOTORISTA_1);
+      assert.equal(resposta.json.posicoes[0].motoristaId, MOTORISTA_1);
+      assert.equal(resposta.json.posicoes[0].motorista, 'João Silva');
+    }
+    const semPosicao = await chamar('GET', `/frota/posicoes?viagemId=${viagemSemPosicaoId}`, {
+      token: T.admin,
+    });
+    assert.equal(semPosicao.status, 200);
+    assert.deepEqual(semPosicao.json.posicoes, []);
+  } finally {
+    fake.tabelas.viagens = fake.tabelas.viagens.filter(
+      (item) => item.id !== viagemId && item.id !== viagemSemPosicaoId
+    );
+    fake.tabelas.posicoes_viagem = fake.tabelas.posicoes_viagem.filter(
+      (item) => item.id_viagem !== viagemId
+    );
+  }
+});
+
 test('GPS aceita duplicata legada sem metadados opcionais e retorna NULL na consulta', async () => {
   const viagemId = 'd0000000-0000-0000-0000-000000000004';
   const iniciouEm = new Date(Date.now() - 10 * 60 * 1000).toISOString();

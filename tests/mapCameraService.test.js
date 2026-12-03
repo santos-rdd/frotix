@@ -8,9 +8,14 @@ import {
   SCRIPT_RECENTRALIZAR_MAPA_GESTAO,
 } from '../src/services/mapCameraService.js';
 import {
+  classificarPosicaoGps,
+  formatarAtrasoSincronizacaoGps,
+  formatarIdadePosicaoGps,
+  formatarHorarioPosicaoGps,
   filtrarRotasAtivas,
   montarMarcadoresRota,
   obterPontosRecentralizacao,
+  selecionarUltimasPosicoesConhecidas,
   selecionarPosicoesAtuaisValidas,
 } from '../src/services/mapPresentationService.js';
 
@@ -197,6 +202,149 @@ test('gestão seleciona somente a posição GPS mais recente ainda válida', () 
   assert.equal(posicoes.length, 1);
   assert.equal(posicoes[0].viagemId, 'viagem-1');
   assert.equal(posicoes[0].latitude, -19.9);
+});
+
+test('posição conhecida é mantida para exibição sem ser elegível para recalcular rota', () => {
+  const posicao = {
+    viagemId: 'viagem-1',
+    latitude: -23.55,
+    longitude: -46.63,
+    registrada_em: new Date(agora - 100_000).toISOString(),
+    recebida_em: new Date(agora).toISOString(),
+    precisao_m: 8,
+  };
+  const estado = classificarPosicaoGps(posicao, agora);
+
+  assert.equal(estado.estado, 'fora_limite_recalculo');
+  assert.equal(estado.aceitaParaRota, false);
+  assert.deepEqual(estado.coordenadas, { latitude: -23.55, longitude: -46.63 });
+  assert.equal(estado.atrasoTransmissaoMs, 100_000);
+  assert.equal(selecionarUltimasPosicoesConhecidas([posicao]).length, 1);
+});
+
+test('limite visual de 120 segundos é distinto do limite de 90 segundos da rota', () => {
+  const entreLimites = classificarPosicaoGps({
+    ...posicaoValida,
+    registradaEm: new Date(agora - 110_000).toISOString(),
+    precisao: 8,
+  }, agora);
+  const desatualizada = classificarPosicaoGps({
+    ...posicaoValida,
+    registradaEm: new Date(agora - 121_000).toISOString(),
+    precisao: 8,
+  }, agora);
+
+  assert.equal(entreLimites.estado, 'fora_limite_recalculo');
+  assert.equal(desatualizada.estado, 'desatualizada');
+  assert.equal(desatualizada.aceitaParaRota, false);
+});
+
+test('precisão acima de 100 metros mantém a posição no mapa, mas bloqueia o roteamento', () => {
+  const posicao = {
+    ...posicaoValida,
+    precisao: 101,
+    precisao_m: 101,
+  };
+  const estado = classificarPosicaoGps(posicao, agora);
+
+  assert.equal(estado.estado, 'recente');
+  assert.equal(estado.precisaoAceita, false);
+  assert.equal(estado.aceitaParaRota, false);
+  assert.deepEqual(estado.coordenadas, { latitude: posicao.latitude, longitude: posicao.longitude });
+});
+
+test('posição sincronizada tardiamente continua desatualizada pelo horário do GPS', () => {
+  const estado = classificarPosicaoGps({
+    ...posicaoValida,
+    registrada_em: new Date(agora - 10 * 60_000).toISOString(),
+    recebida_em: new Date(agora).toISOString(),
+  }, agora);
+
+  assert.equal(estado.estado, 'desatualizada');
+  assert.equal(estado.atrasoTransmissaoMs, 10 * 60_000);
+  assert.equal(formatarAtrasoSincronizacaoGps(estado.atrasoTransmissaoMs), '10 minutos');
+});
+
+test('datas ausentes ou inválidas não geram uma idade estimada', () => {
+  const semData = classificarPosicaoGps({
+    latitude: -23.55,
+    longitude: -46.63,
+    registrada_em: 'data inválida',
+  }, agora);
+
+  assert.equal(semData.estado, 'horario_indisponivel');
+  assert.equal(formatarIdadePosicaoGps(semData.idadeMs), null);
+  assert.equal(formatarHorarioPosicaoGps(semData.timestamp), null);
+  assert.equal(classificarPosicaoGps(null, agora).estado, 'sem_posicao');
+  assert.equal(classificarPosicaoGps({ latitude: 91, longitude: 0 }, agora).estado, 'coordenadas_invalidas');
+});
+
+test('seleção preserva a última posição conhecida por viagem, mesmo se antiga ou imprecisa', () => {
+  const posicoes = selecionarUltimasPosicoesConhecidas([
+    {
+      viagemId: 'viagem-1',
+      latitude: -25.4,
+      longitude: -49.2,
+      registrada_em: new Date(agora - 300_000).toISOString(),
+    },
+    {
+      viagemId: 'viagem-1',
+      latitude: -23.55,
+      longitude: -46.63,
+      registrada_em: new Date(agora - 180_000).toISOString(),
+      precisao_m: 150,
+    },
+    {
+      viagemId: 'viagem-2',
+      latitude: -19.9,
+      longitude: -43.9,
+      registrada_em: new Date(agora - 30_000).toISOString(),
+    },
+  ]);
+
+  assert.equal(posicoes.length, 2);
+  assert.equal(posicoes.find((item) => item.viagemId === 'viagem-1').latitude, -23.55);
+  assert.equal(posicoes.find((item) => item.viagemId === 'viagem-2').latitude, -19.9);
+});
+
+test('posição de motorista diferente do associado à viagem não é apresentada', () => {
+  const estado = classificarPosicaoGps({
+    ...posicaoValida,
+    motoristaId: 'motorista-viagem',
+    id_motorista: 'outro-motorista',
+  }, agora);
+
+  assert.equal(estado.estado, 'motorista_divergente');
+  assert.equal(estado.aceitaParaRota, false);
+  assert.equal(classificarPosicaoGps({
+    ...posicaoValida,
+    motoristaId: null,
+    id_motorista: 'motorista-sem-viagem',
+  }, agora).estado, 'motorista_divergente');
+});
+
+test('marcador e recentralização acompanham a última coordenada recebida sem usar outra viagem', () => {
+  const conhecida = selecionarUltimasPosicoesConhecidas([
+    {
+      viagemId: 'selecionada',
+      latitude: -23.55,
+      longitude: -46.63,
+      registrada_em: new Date(agora - 300_000).toISOString(),
+    },
+    {
+      viagemId: 'outra',
+      latitude: -30.03,
+      longitude: -51.21,
+      registrada_em: new Date(agora).toISOString(),
+    },
+  ]).filter((posicao) => posicao.viagemId === 'selecionada');
+  const pontos = obterPontosRecentralizacao({
+    idsAtivos: ['selecionada'],
+    posicoes: conhecida,
+  });
+
+  assert.deepEqual(pontos, [[-23.55, -46.63]]);
+  assert.equal(classificarPosicaoGps(conhecida[0], agora).estado, 'desatualizada');
 });
 
 test('origem original permanece referência e destino usa o fim da geometria', () => {

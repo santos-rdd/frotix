@@ -11,9 +11,11 @@ import {
 const TAMANHO_LOTE = 200;
 const INTERVALO_ENVIO_MS = 15_000;
 let locationModule = null;
+let netInfoModule = null;
 const rastreamentosAtivos = new Map();
 const enviosAtivos = new Map();
 const timersEnvio = new Map();
+const monitoresConectividadeGps = new Map();
 
 function falhaTransitoria(resultado) {
   return /failed|network|conex|timeout|http_5\d\d/i.test(resultado?.erro || '');
@@ -23,11 +25,22 @@ export function definirModuloLocation(instancia) {
   locationModule = instancia;
 }
 
+export function definirModuloNetInfo(instancia) {
+  netInfoModule = instancia;
+}
+
 async function obterLocation() {
   if (locationModule) return locationModule;
   const modulo = await import('expo-location');
   locationModule = modulo.default || modulo;
   return locationModule;
+}
+
+async function obterNetInfo() {
+  if (netInfoModule) return netInfoModule;
+  const modulo = await import('@react-native-community/netinfo');
+  netInfoModule = modulo.default || modulo;
+  return netInfoModule;
 }
 
 function gerarUuid() {
@@ -149,18 +162,71 @@ export async function sincronizarPosicoesGpsPendentes(usuarioId) {
   let processadas = 0;
   let pendentes = 0;
   let sucesso = true;
+  let erro = null;
 
   for (const item of viagens) {
     const resultado = await sincronizarPosicoesGpsDaViagem(usuarioId, item.viagem_id);
     processadas += resultado.processadas;
     pendentes += resultado.pendentes;
     sucesso = sucesso && resultado.sucesso;
+    if (!resultado.sucesso) erro ||= resultado.erro || 'falha_ao_sincronizar_posicoes';
     if (!resultado.sucesso && falhaTransitoria(resultado)) {
       agendarEnvio(String(usuarioId), String(item.viagem_id));
     }
   }
 
-  return { sucesso, processadas, pendentes };
+  return { sucesso, processadas, pendentes, erro };
+}
+
+export function iniciarMonitorSincronizacaoGps(usuarioId) {
+  if (!usuarioId) return () => {};
+  const chave = String(usuarioId);
+  monitoresConectividadeGps.get(chave)?.();
+
+  let ativo = true;
+  let timer = null;
+  let removerListener = null;
+  const parar = () => {
+    ativo = false;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    removerListener?.();
+    removerListener = null;
+    if (monitoresConectividadeGps.get(chave) === parar) {
+      monitoresConectividadeGps.delete(chave);
+    }
+  };
+  monitoresConectividadeGps.set(chave, parar);
+
+  obterNetInfo().then((NetInfo) => {
+    if (!ativo) return;
+    const assinatura = NetInfo.addEventListener((estado) => {
+      if (!ativo || !estado?.isConnected || estado?.isInternetReachable === false) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        timer = null;
+        if (!ativo) return;
+        try {
+          const resultado = await sincronizarPosicoesGpsPendentes(chave);
+          if (!resultado.sucesso && resultado.pendentes > 0) {
+            console.error('Falha ao sincronizar posições GPS pendentes após reconexão:', resultado.erro);
+          }
+        } catch (erro) {
+          console.error('Falha ao sincronizar posições GPS pendentes após reconexão:', erro);
+        }
+      }, 1_500);
+    });
+    removerListener = typeof assinatura === 'function'
+      ? assinatura
+      : () => assinatura?.remove?.();
+    if (!ativo) removerListener();
+  }).catch((erro) => {
+    if (ativo) {
+      console.error('Falha ao monitorar a conexão para sincronização GPS:', erro);
+    }
+  });
+
+  return parar;
 }
 
 function agendarEnvio(usuarioId, viagemId) {

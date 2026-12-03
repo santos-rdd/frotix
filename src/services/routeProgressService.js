@@ -1,20 +1,22 @@
+import {
+  extrairHorarioRegistroGps,
+  LIMITE_IDADE_RECALCULO_ROTA_MS,
+  LIMITE_PRECISAO_ROTA_METROS,
+  TOLERANCIA_HORARIO_FUTURO_MS,
+} from './gpsPositionPolicy.js';
+
 const RAIO_TERRA_METROS = 6_371_000;
 
 export const PARAMETROS_RECALCULO_ROTA = Object.freeze({
-  idadeMaximaPosicaoMs: 90_000,
-  precisaoMaximaMetros: 100,
+  idadeMaximaPosicaoMs: LIMITE_IDADE_RECALCULO_ROTA_MS,
+  precisaoMaximaMetros: LIMITE_PRECISAO_ROTA_METROS,
+  toleranciaHorarioFuturoMs: TOLERANCIA_HORARIO_FUTURO_MS,
   distanciaMinimaRecalculoMetros: 500,
   desvioMinimoMetros: 120,
   pontosConsecutivosDesvio: 2,
   intervaloMinimoRecalculoMs: 30_000,
   debounceMs: 3_000,
 });
-
-function extrairTimestamp(posicao) {
-  const valor = posicao?.registrada_em ?? posicao?.registradaEm ?? posicao?.timestamp;
-  if (typeof valor === 'number') return valor;
-  return Date.parse(valor);
-}
 
 function extrairPrecisao(posicao) {
   return posicao?.precisao ?? posicao?.precisao_m ?? posicao?.accuracy ?? null;
@@ -29,7 +31,7 @@ export function validarPosicaoParaRota(posicao, agora = Date.now(), parametros =
   const longitude = longitudeBruta == null || (typeof longitudeBruta === 'string' && !longitudeBruta.trim())
     ? NaN
     : Number(longitudeBruta);
-  const timestamp = extrairTimestamp(posicao);
+  const timestamp = extrairHorarioRegistroGps(posicao);
   const precisaoValor = extrairPrecisao(posicao);
   const precisao = precisaoValor == null ||
     (typeof precisaoValor === 'string' && !precisaoValor.trim())
@@ -47,7 +49,9 @@ export function validarPosicaoParaRota(posicao, agora = Date.now(), parametros =
     return { valida: false, motivo: 'coordenadas_invalidas' };
   }
   if (!Number.isFinite(timestamp)) return { valida: false, motivo: 'horario_ausente' };
-  if (timestamp > agora + 5_000) return { valida: false, motivo: 'horario_futuro' };
+  if (timestamp > agora + parametros.toleranciaHorarioFuturoMs) {
+    return { valida: false, motivo: 'horario_futuro' };
+  }
   if (agora - timestamp > parametros.idadeMaximaPosicaoMs) {
     return { valida: false, motivo: 'posicao_antiga' };
   }
