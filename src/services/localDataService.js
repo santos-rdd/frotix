@@ -530,7 +530,11 @@ export async function abrirViagemOffline(usuarioId, rotaId, { veiculoId, hodomet
   return { rotaId: rota.id, status: 'em_transito' };
 }
 
-export async function concluirViagemOffline(usuarioId, rotaId, { hodometroFinal } = {}) {
+export async function concluirViagemOffline(
+  usuarioId,
+  rotaId,
+  { hodometroFinal, confirmarDistanciaElevada = false } = {}
+) {
   if (!usuarioId || !rotaId) throw new Error('Parâmetros insuficientes para concluir viagem localmente.');
 
   const db = await abrirBanco();
@@ -544,7 +548,7 @@ export async function concluirViagemOffline(usuarioId, rotaId, { hodometroFinal 
 
   const kmInicial = Number(rota.hodometroInicial);
   const kmFinal = Number(hodometroFinal);
-  const erroHodometro = validarHodometroFinal(kmInicial, kmFinal);
+  const erroHodometro = validarHodometroFinal(kmInicial, kmFinal, { confirmarDistanciaElevada });
   if (erroHodometro) throw new Error(erroHodometro.mensagem);
 
   const rotaAtualizada = rotas.map((r) => {
@@ -575,7 +579,7 @@ export async function concluirViagemOffline(usuarioId, rotaId, { hodometroFinal 
     usuarioId,
     entidade: 'viagens',
     operacao: 'CONCLUIR',
-    dados: { rotaId: rota.id, hodometroFinal: kmFinal },
+    dados: { rotaId: rota.id, hodometroFinal: kmFinal, confirmarDistanciaElevada },
   });
 
   return { rotaId: rota.id, status: 'concluida' };

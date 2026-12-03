@@ -1,5 +1,6 @@
+import Text from '../../components/robotoText.js';
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import ScreenHeader from '../../components/screenHeader/screenHeader.js';
 import BottomNavigation from '../../components/bottomNavigation/bottomNavigation.js';

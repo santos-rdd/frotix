@@ -1,5 +1,6 @@
+import Text from '../robotoText.js';
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { View, StyleSheet, TouchableOpacity } from 'react-native';
 import { colors } from '../../constants/theme';
 
 export default function MetricCard({ title, value, subtitle, onPress }) {

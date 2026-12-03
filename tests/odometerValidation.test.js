@@ -2,8 +2,16 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validarHodometroFinal } from '../src/services/odometerValidation.js';
 
-test('aceita hodômetro final maior que o inicial, sem impor teto arbitrário', () => {
+test('aceita distância até 3.000 km sem confirmação', () => {
   assert.equal(validarHodometroFinal(999999, 1000000), null);
+  assert.equal(validarHodometroFinal(1000, 4000), null);
+});
+
+test('solicita confirmação para distâncias acima de 3.000 km', () => {
+  const resultado = validarHodometroFinal(1000, 4001);
+  assert.equal(resultado.confirmacaoNecessaria, true);
+  assert.match(resultado.mensagem, /3\.001 km/);
+  assert.equal(validarHodometroFinal(1000, 4001, { confirmarDistanciaElevada: true }), null);
 });
 
 test('rejeita valor final não numérico, negativo ou que não avance o hodômetro', () => {

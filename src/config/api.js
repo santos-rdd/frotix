@@ -7,6 +7,13 @@
 
 
 const RENDER_URL = 'https://frotix.onrender.com';
+const desenvolvimento = typeof __DEV__ !== 'undefined' && __DEV__;
+const urlDesenvolvimento = desenvolvimento
+  ? process.env.EXPO_PUBLIC_API_URL?.trim()
+  : undefined;
 
-export const API_URL = ((typeof __DEV__ !== 'undefined' && __DEV__ && process.env.EXPO_PUBLIC_API_URL) || RENDER_URL).replace(/\/+$/, '');
-console.log('[Config] API_URL configurada:', API_URL);
+if (desenvolvimento && !urlDesenvolvimento) {
+  throw new Error('Configure EXPO_PUBLIC_API_URL com o endereço do backend local.');
+}
+
+export const API_URL = (desenvolvimento ? urlDesenvolvimento : RENDER_URL).replace(/\/+$/, '');

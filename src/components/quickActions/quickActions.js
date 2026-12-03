@@ -1,5 +1,6 @@
+import Text from '../robotoText.js';
 import React from 'react';
-import { View, Text, StyleSheet, FlatList } from 'react-native';
+import { View, StyleSheet, FlatList } from 'react-native';
 import QuickActionsCards from '../quickActionsCards/quickActionsCards';
 
 export default function QuickActions({ selectedAction, onSelectAction, userRole }) {

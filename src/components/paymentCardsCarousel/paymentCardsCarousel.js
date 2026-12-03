@@ -1,5 +1,6 @@
+import Text from '../robotoText.js';
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, FlatList, ImageBackground } from 'react-native';
+import { View, StyleSheet, FlatList, ImageBackground } from 'react-native';
 import { MaterialCommunityIcons, Feather } from '@expo/vector-icons';
 import { labelTipo } from '../../constants/formasPagamento.js';
 

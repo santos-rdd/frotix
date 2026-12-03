@@ -1,13 +1,13 @@
+import Text, { RobotoTextInput as TextInput } from '../../components/robotoText.js';
 import React, { useState, useEffect } from 'react';
 import {
   StyleSheet,
-  Text,
   View,
-  TextInput,
   TouchableOpacity,
   Image,
   Alert,
-  ActivityIndicator
+  ActivityIndicator,
+  BackHandler,
 } from 'react-native';
 import { GoogleSignin, isSuccessResponse } from '@react-native-google-signin/google-signin';
 import GOOGLE_CONFIG from '../../config/google.js';
@@ -22,6 +22,7 @@ import {
   salvarSessao,
 } from '../../services/api.js';
 import { CommonActions } from '@react-navigation/native';
+import { goBackFromLogin, handleLoginHardwareBack } from '../../navigation/loginBack.js';
 
 
 
@@ -36,6 +37,14 @@ export default function LoginScreen({ navigation }) {
 
 
   const [entrando, setEntrando] = useState(null);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener(
+      'hardwareBackPress',
+      () => handleLoginHardwareBack(navigation)
+    );
+    return () => subscription.remove();
+  }, [navigation]);
 
   useEffect(() => { 
     GoogleSignin.configure({
@@ -130,8 +139,9 @@ export default function LoginScreen({ navigation }) {
   
   
 const logIn = async (idToken, googleData) => {
+    let response;
     try {
-        const response = await fetch(`${API_URL}/auth/login-google`, {
+        response = await fetch(`${API_URL}/auth/login-google`, {
             method: 'POST',
 
             headers: {
@@ -142,31 +152,44 @@ const logIn = async (idToken, googleData) => {
                 idToken
             }),
         });
-
-        const data = await response.json();
-
-        if (response.ok) {
-            await finalizarLogin(data, {
-                params: {
-                    auth: {
-                        user: googleData?.user || {}
-                    },
-                    bankUser: data.usuario
-                }
-            });
-
-        } else {
-            Alert.alert(
-                'Acesso Negado',
-                data.erro || 'Não foi possível autenticar com o Google.'
-            );
-        }
-
     } catch (error) {
+        console.error('Falha de rede no login com Google:', error?.message);
         Alert.alert(
             'Erro de Conexão',
             `Não foi possível conectar em ${API_URL}. Verifique o servidor.`
         );
+        return;
+    }
+
+    let data;
+    try {
+        data = await response.json();
+    } catch (error) {
+        console.error('Resposta inválida no login com Google:', error?.message);
+        Alert.alert('Resposta inválida', 'O servidor não retornou uma resposta válida.');
+        return;
+    }
+
+    if (!response.ok) {
+        Alert.alert(
+            'Acesso Negado',
+            data.erro || 'Não foi possível autenticar com o Google.'
+        );
+        return;
+    }
+
+    try {
+        await finalizarLogin(data, {
+            params: {
+                auth: {
+                    user: googleData?.user || {}
+                },
+                bankUser: data.usuario
+            }
+        });
+    } catch (error) {
+        console.error('Falha ao concluir o login com Google:', error?.message);
+        Alert.alert('Login não concluído', 'Não foi possível salvar a sessão neste dispositivo.');
     }
 };
 
@@ -220,29 +243,44 @@ async function singIn() {
     if (entrando) return;
     setEntrando('email');
     try {
+      let response;
+      try {
+        response = await fetch(`${API_URL}/auth/login-email`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ email: emailInput, password: password }),
+        });
+      } catch (error) {
+        console.error('Falha de rede no login por e-mail:', error?.message);
+        Alert.alert('Erro de conexão', `Não foi possível conectar em ${API_URL}. Verifique o servidor.`);
+        return;
+      }
 
-      const response = await fetch(`${API_URL}/auth/login-email`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ email: emailInput, password: password }),
-      });
-
-      const data = await response.json();
+      let data;
+      try {
+        data = await response.json();
+      } catch (error) {
+        console.error('Resposta inválida no login por e-mail:', error?.message);
+        Alert.alert('Resposta inválida', 'O servidor não retornou uma resposta válida.');
+        return;
+      }
 
       if (response.ok) {
+        try {
           await finalizarLogin(data, {
               salvarSenha: rememberMe,
               limparSenhaSalva: !rememberMe,
               params: { bankUser: data.usuario }
           });
+        } catch (error) {
+          console.error('Falha ao concluir o login por e-mail:', error?.message);
+          Alert.alert('Login não concluído', 'Não foi possível salvar a sessão neste dispositivo.');
+        }
       } else {
         Alert.alert("Acesso Negado", data.erro || "Credenciais inválidas.");
       }
-    } catch (error) {
-      console.error('Erro de conexão no login por email:', error);
-      Alert.alert("Erro", "Não foi possível conectar ao servidor.");
     } finally {
       setEntrando(null);
     }
@@ -254,7 +292,7 @@ async function singIn() {
         
         <TouchableOpacity 
           style={styles.backButton}
-          onPress={() => navigation.goBack()}
+          onPress={() => goBackFromLogin(navigation)}
         >
           <Text style={styles.backArrow}>‹</Text>
         </TouchableOpacity>

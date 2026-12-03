@@ -1,5 +1,6 @@
+import Text from '../../components/robotoText.js';
 import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
 import ScreenHeader from '../../components/screenHeader/screenHeader.js';
@@ -41,6 +42,7 @@ export default function GestorHome({ navigation, route, usuario: usuarioProp }) 
   const usuario = usuarioProp || route?.params?.usuario;
   const [atalhoSelecionado, setAtalhoSelecionado] = useState('frota');
   const [viagemSelecionada, setViagemSelecionada] = useState(null);
+  const [mapaEmInteracao, setMapaEmInteracao] = useState(false);
 
 
   const { dados: resumo, carregando, erro, recarregar } = useDados(() => resumoFrota(7));
@@ -77,7 +79,12 @@ export default function GestorHome({ navigation, route, usuario: usuarioProp }) 
 
   return (
     <>
-      <ScrollView style={styles.container} contentContainerStyle={styles.conteudo}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.conteudo}
+        nestedScrollEnabled
+        scrollEnabled={!mapaEmInteracao}
+      >
         <ScreenHeader usuario={usuario} />
 
         <View style={styles.tituloLinha}>
@@ -201,6 +208,7 @@ export default function GestorHome({ navigation, route, usuario: usuarioProp }) 
           key={viagemSelecionada?.id || 'sem-viagem-gestor'}
           viagem={viagemSelecionada}
           exibirBotao={false}
+          onMapInteractionChange={setMapaEmInteracao}
         />
       </ScrollView>
 

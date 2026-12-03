@@ -1,5 +1,6 @@
+import Text from '../robotoText.js';
 import React, { useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 
 import CadastrarUsuario from '../cadastrarUsuario/cadastrarUsuario';

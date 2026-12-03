@@ -14,7 +14,9 @@ export const cadastrarVeiculo = async (dados) => (await post('/frota/veiculos', 
 export const listarRotas = async () => (await apiJson('/frota/rotas')).rotas;
 export const cadastrarRota = async (dados) => (await post('/frota/rotas', dados)).rota;
 export const abrirViagem = (rotaId, dados) => post(`/frota/rotas/${rotaId}/abrir`, dados);
-export const concluirViagem = (rotaId, hodometroFinal) => post(`/frota/rotas/${rotaId}/concluir`, { hodometroFinal });
+export const concluirViagem = (rotaId, hodometroFinal, confirmarDistanciaElevada = false) => (
+  post(`/frota/rotas/${rotaId}/concluir`, { hodometroFinal, confirmarDistanciaElevada })
+);
 export const listarViagensEmAndamento = async () => (await apiJson('/frota/viagens-andamento')).viagens;
 export const listarPosicoesViagem = async (viagemId) => {
   const filtro = viagemId ? `?viagemId=${encodeURIComponent(viagemId)}` : '';

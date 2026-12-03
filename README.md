@@ -97,8 +97,6 @@ API	Node.js (ES Modules), Express 5
 Dados e serviços	Supabase, PostgreSQL, Supabase Auth e Storage
 Testes	Node.js Test Runner (node:test)
 Build Android	Gradle, Android SDK e Expo CLI
-
-
 As versões exatas das dependências estão registradas em package.json e package-lock.json. A validação mais recente reportada confirmou o alinhamento das dependências Expo com o SDK 57.
 Tipografia
 O aplicativo utiliza a família Roboto. Os arquivos de fonte ficam em assets/fonts/, com pesos disponibilizados de 300 a 900. O carregamento das fontes ocorre antes da navegação principal para evitar a exibição inicial com uma família tipográfica diferente. Componentes de texto utilizam o wrapper compartilhado robotoText.js quando aplicável.
@@ -228,7 +226,7 @@ Depois de abrir o aplicativo:
 - Verifique as permissões de localização ao testar o acompanhamento de viagens.
 Atenção à assinatura: standaloneDebug é uma variante de teste e utiliza assinatura de debug. O trabalho reportado em 30/11/2026 não confirmou a configuração de uma chave própria para release. Portanto, não trate o APK de teste como versão pronta para a Google Play. Antes da publicação, configure uma chave de assinatura própria, guarde-a fora do repositório e valide o processo de release. APK assinado com chave de debug não é adequado para publicação na Google Play.
 Guia complementar de Deploy e Instalação
-O passo a passo essencial de geração e instalação do APK está descrito neste README. A equipe também preparou um guia complementar de Deploy e Instalação como artefato separado. Antes de publicar esse material junto ao repositório, salve o arquivo final na pasta de documentação (por exemplo, docs/) e adicione aqui o link relativo para o caminho efetivamente utilizado. Não foi incluído um link fictício porque o relatório de execução não confirmou que o artefato separado já esteja versionado neste repositório.
+O guia complementar de deploy, configuração local e instalação está em [GUIA_DEPLOY_INSTALACAO.md](GUIA_DEPLOY_INSTALACAO.md).
 Configuração do login Google
 O login Google depende de credenciais OAuth configuradas no Google Cloud Console e compatíveis com a identidade Android do aplicativo.
 - Nome do pacote Android: com.frotix.android.

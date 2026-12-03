@@ -1,9 +1,9 @@
+import Text from '../../components/robotoText.js';
 import React, { useState } from 'react';
 import {
   Image,
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';

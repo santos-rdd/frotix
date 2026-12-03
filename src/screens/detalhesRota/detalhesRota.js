@@ -1,6 +1,7 @@
+import Text, { RobotoTextInput as TextInput } from '../../components/robotoText.js';
 import React, { useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, ScrollView, StyleSheet, Alert, KeyboardAvoidingView, Platform,
+  View, TouchableOpacity, ScrollView, StyleSheet, Alert, KeyboardAvoidingView, Platform,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 
@@ -35,23 +36,45 @@ export default function DetalhesRota({ navigation, route }) {
   }
 
   const status = STATUS_ROTA[rota.status];
-  const inicial = rota.hodometroInicial || 0;
+  const inicial = rota.hodometroInicial == null ? null : Number(rota.hodometroInicial);
   const final = hodometroFinal ? Number(hodometroFinal) : null;
-  const total = final !== null && final > inicial ? final - inicial : null;
+  const total = inicial !== null && Number.isFinite(inicial) && final !== null && final > inicial
+    ? final - inicial
+    : null;
 
   const despesasDisponiveis = Array.isArray(rota.despesas);
   const despesas = despesasDisponiveis ? rota.despesas : [];
-  const receita = Number(rota.receita);
-  const valoresDespesasValidos = despesas.every((despesa) => Number.isFinite(Number(despesa.valor)));
-  const custos = despesas.reduce((soma, despesa) => soma + Number(despesa.valor), 0);
-  const dadosFinanceirosValidos = Number.isFinite(receita) && valoresDespesasValidos;
-  const saldo = receita - custos;
-  const margem = receita > 0 ? Math.round((saldo / receita) * 100) : 0;
+  const receita = rota.receita == null ? null : Number(rota.receita);
+  const valoresDespesasValidos = despesas.every(
+    (despesa) => despesa.valor != null && Number.isFinite(Number(despesa.valor))
+  );
+  const dadosFinanceirosValidos =
+    despesasDisponiveis && Number.isFinite(receita) && valoresDespesasValidos;
+  const custos = dadosFinanceirosValidos
+    ? despesas.reduce((soma, despesa) => soma + Number(despesa.valor), 0)
+    : null;
+  const saldo = dadosFinanceirosValidos ? receita - custos : null;
+  const margem = dadosFinanceirosValidos && receita > 0
+    ? Math.round((saldo / receita) * 100)
+    : null;
 
 
-  const salvar = async () => {
-    const erroHodometro = validarHodometroFinal(inicial, final);
+  const salvar = async (confirmarDistanciaElevada = false) => {
+    const erroHodometro = inicial === null
+      ? { mensagem: 'O hodômetro inicial da viagem está indisponível.' }
+      : validarHodometroFinal(inicial, final, { confirmarDistanciaElevada });
     if (erroHodometro) {
+      if (erroHodometro.confirmacaoNecessaria) {
+        Alert.alert(
+          'Confirmar distância da viagem',
+          erroHodometro.mensagem,
+          [
+            { text: 'Corrigir', style: 'cancel' },
+            { text: 'Confirmar', onPress: () => salvar(true) },
+          ]
+        );
+        return;
+      }
       Alert.alert(
         'Hodômetro final inválido',
         erroHodometro.mensagem
@@ -72,7 +95,7 @@ export default function DetalhesRota({ navigation, route }) {
             : 'Não foi possível sincronizar as posições GPS antes de concluir a viagem.');
         }
       }
-      await concluirViagem(rota.id, final);
+      await concluirViagem(rota.id, final, confirmarDistanciaElevada);
       Alert.alert('Rota concluída', `Total percorrido: ${total.toLocaleString('pt-BR')} km.`);
       navigation.goBack();
     } catch (e) {
@@ -83,7 +106,7 @@ export default function DetalhesRota({ navigation, route }) {
           const uLogado = await obterUsuarioLogado();
           const uId = uLogado?.id || uLogado?.sub || usuario?.id;
           if (uId) {
-            await concluirViagemOffline(uId, rota.id, { hodometroFinal: final });
+            await concluirViagemOffline(uId, rota.id, { hodometroFinal: final, confirmarDistanciaElevada });
             Alert.alert(
               'Conclusão salva no dispositivo',
               `Total percorrido: ${total.toLocaleString('pt-BR')} km.\nA conclusão foi salva localmente e será sincronizada assim que a internet voltar.`,
@@ -123,7 +146,9 @@ export default function DetalhesRota({ navigation, route }) {
           <Text style={styles.secao}>Hodômetro e Km totais</Text>
           <View style={styles.hodometros}>
             <View style={styles.caixaKm}>
-              <Text style={styles.km}>{inicial.toLocaleString('pt-BR')} km</Text>
+              <Text style={styles.km}>
+                {Number.isFinite(inicial) ? `${inicial.toLocaleString('pt-BR')} km` : '- km'}
+              </Text>
             </View>
             <View style={[styles.caixaKm, editavel && styles.caixaEditavel]}>
               {editavel ? (
@@ -194,7 +219,13 @@ export default function DetalhesRota({ navigation, route }) {
                     <View key={d.id} style={styles.despesa}>
                       <Feather name="file-text" size={18} color="#FFF" />
                       <View>
-                        <Text style={styles.despesaTitulo}>{d.descricao} - {formatarMoeda(d.valor)}</Text>
+                        <Text style={styles.despesaTitulo}>
+                          {d.descricao} - {
+                            d.valor != null && Number.isFinite(Number(d.valor))
+                              ? formatarMoeda(Number(d.valor))
+                              : 'Valor indisponível'
+                          }
+                        </Text>
                         <Text style={styles.despesaSub}>{d.comprovante}</Text>
                       </View>
                     </View>

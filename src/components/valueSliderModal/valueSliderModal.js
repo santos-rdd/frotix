@@ -1,10 +1,9 @@
+import Text, { RobotoTextInput as TextInput } from '../robotoText.js';
 import React, { useRef, useEffect, useState } from 'react';
 import {
   Modal,
   View,
   TouchableOpacity,
-  Text,
-  TextInput,
   Animated,
   TouchableWithoutFeedback,
   StyleSheet,

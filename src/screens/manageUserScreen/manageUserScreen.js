@@ -1,10 +1,10 @@
+import Text from '../../components/robotoText.js';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import {
     StyleSheet,
     View,
-    Text,
     TouchableOpacity,
     FlatList,
     Image,
