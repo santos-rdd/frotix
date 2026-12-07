@@ -72,7 +72,8 @@ export default function RecentActivity({ limite = 4, onMenuPress }) {
 
       {atividades.map((item) => (
         <View key={item.id} style={styles.activityCard}>
-          <View style={styles.activityLeft}>
+
+         <View style={styles.activityLeft}>
             <View style={styles.activityIconBox}>
               <Feather
                 name={item.tipo === 'entrada' ? 'arrow-up' : 'arrow-down'}
@@ -80,11 +81,20 @@ export default function RecentActivity({ limite = 4, onMenuPress }) {
                 color={item.tipo === 'entrada' ? '#2541ff' : '#b22222'}
               />
             </View>
-            <View>
-              <Text style={styles.activityTitle}>{item.titulo}</Text>
+
+            <View style={styles.activityTextContainer}>
+              <Text
+                style={styles.activityTitle}
+                numberOfLines={1}
+                ellipsizeMode="tail"
+              >
+                {item.titulo}
+              </Text>
+
               <Text style={styles.activityDate}>{item.data}</Text>
             </View>
           </View>
+
           <View style={styles.activityRight}>
             <Text style={[styles.activityValueText, { color: item.tipo === 'entrada' ? '#2541ff' : 'black' }]}>
               {item.valor}
@@ -132,6 +142,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
+    flex: 1,
+    minWidth: 0,
+  },
+  activityTextContainer: {
+    flex: 1,
+    minWidth: 0,
   },
   activityIconBox: {
     width: 36,
@@ -153,6 +169,7 @@ const styles = StyleSheet.create({
   },
   activityRight: {
     alignItems: 'flex-end',
+    flexShrink: 0,
   },
   activityValueText: {
     fontSize: 14,
