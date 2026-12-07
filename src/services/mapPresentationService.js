@@ -145,24 +145,9 @@ export function selecionarPosicoesAtuaisValidas(posicoes, agora = Date.now()) {
   return Array.from(maisRecentes.values(), ({ posicao }) => posicao);
 }
 
-export function montarMarcadoresRota(rotas, origensReferencia = [], modoMotorista = false) {
+export function montarMarcadoresRota(rotas) {
   const marcadores = [];
-  const origensAdicionadas = new Set();
   const destinosAdicionados = new Set();
-
-  if (!modoMotorista) {
-    for (const referencia of Array.isArray(origensReferencia) ? origensReferencia : []) {
-      const id = String(referencia?.id ?? '');
-      if (!id || origensAdicionadas.has(id) || !coordenadaValida(referencia?.coordenadas)) continue;
-      origensAdicionadas.add(id);
-      marcadores.push({
-        id: `origem:${id}`,
-        tipo: 'origem',
-        coordenadas: referencia.coordenadas,
-        rotulo: `Origem: ${referencia.origem}`,
-      });
-    }
-  }
 
   for (const rota of Array.isArray(rotas) ? rotas : []) {
     const id = String(rota?.id ?? '');
@@ -182,14 +167,14 @@ export function montarMarcadoresRota(rotas, origensReferencia = [], modoMotorist
   return marcadores;
 }
 
-export function filtrarRotasAtivas(rotas, viagens, modoMotorista = false) {
+export function filtrarRotasAtivas(rotas, viagens) {
   const viagensPorId = new Map(
     (Array.isArray(viagens) ? viagens : []).map((viagem) => [String(viagem?.id), viagem])
   );
   return (Array.isArray(rotas) ? rotas : []).filter((rota) => {
     const viagem = viagensPorId.get(String(rota?.id));
     if (!viagem || !String(viagem.destino ?? '').trim()) return false;
-    if (!modoMotorista && !viagem.posicao) return false;
+    if (String(rota.destino ?? '').trim() !== String(viagem.destino).trim()) return false;
     return rota.motoristaId == null ||
       viagem.motoristaId == null ||
       String(rota.motoristaId) === String(viagem.motoristaId);

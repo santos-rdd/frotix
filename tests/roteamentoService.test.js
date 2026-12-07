@@ -6,7 +6,9 @@ import {
   limparCacheRoteamento,
 } from '../src/services/roteamentoService.js';
 import {
+  calcularRotaReferenciaHistorica,
   criarControladorRota,
+  obterPosicaoHistoricaParaRotaReferencia,
   PARAMETROS_RECALCULO_ROTA,
 } from '../src/services/routeProgressService.js';
 
@@ -196,11 +198,51 @@ test('geometria dinâmica envia a coordenada GPS exata como origem e mantém o d
 
   const resultado = await calcularGeometriaDaPosicao(
     { latitude: -23.5, longitude: -46.5 },
-    'Santos'
+    'Santos',
+    'viagem-atual'
   );
 
   assert.equal(resultado.sucesso, true);
   assert.match(urlSolicitada, /-46\.5,-23\.5;-46\.3333,-23\.9608/);
+  assert.doesNotMatch(urlSolicitada, /-49\.2731,-25\.4284/);
+});
+
+test('cache da geometria isola viagem, posição inicial e destino', async (contexto) => {
+  const fetchOriginal = globalThis.fetch;
+  contexto.after(() => {
+    globalThis.fetch = fetchOriginal;
+    limparCacheRoteamento();
+  });
+  limparCacheRoteamento();
+
+  const urls = [];
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    return new Response(JSON.stringify({
+      code: 'Ok',
+      routes: [{
+        geometry: {
+          type: 'LineString',
+          coordinates: [[-46.5, -23.5], [-46.3333, -23.9608]],
+        },
+      }],
+    }), { status: 200 });
+  };
+
+  const posicaoInicial = { latitude: -23.5, longitude: -46.5 };
+  const posicaoNova = { latitude: -23.51, longitude: -46.51 };
+
+  await calcularGeometriaDaPosicao(posicaoInicial, 'Santos', 'viagem-1');
+  await calcularGeometriaDaPosicao(posicaoInicial, 'Santos', 'viagem-1');
+  await calcularGeometriaDaPosicao(posicaoInicial, 'Santos', 'viagem-2');
+  await calcularGeometriaDaPosicao(posicaoNova, 'Santos', 'viagem-1');
+  await calcularGeometriaDaPosicao(posicaoNova, 'Santos - SP', 'viagem-1');
+
+  assert.equal(urls.length, 4);
+  assert.match(urls[0], /-46\.5,-23\.5;-46\.3333,-23\.9608/);
+  assert.match(urls[1], /-46\.5,-23\.5;-46\.3333,-23\.9608/);
+  assert.match(urls[2], /-46\.51,-23\.51;-46\.3333,-23\.9608/);
+  assert.match(urls[3], /-46\.51,-23\.51;-46\.3333,-23\.9608/);
 });
 
 test('geometria dinâmica rejeita coordenadas GPS nulas em vez de convertê-las em zero', async (contexto) => {
@@ -474,4 +516,131 @@ test('posição ausente, antiga ou imprecisa não inicia nem move a rota', async
 
   rastreador.encerrar();
   assert.equal(chamadas.length, 0);
+});
+
+test('referência histórica usa somente coordenadas antigas que ainda atendem aos critérios GPS', async () => {
+  const relogio = criarRelogio();
+  for (const idadeMs of [30_000, 89_000]) {
+    assert.equal(obterPosicaoHistoricaParaRotaReferencia(
+      criarPosicao(relogio, 0, 0, { registradaEm: relogio.agora() - idadeMs }),
+      relogio.agora()
+    ), null);
+  }
+
+  for (const idadeMs of [91_000, 120_000, 30 * 60_000]) {
+    const origem = obterPosicaoHistoricaParaRotaReferencia(
+      criarPosicao(relogio, 0, 0, { registradaEm: relogio.agora() - idadeMs }),
+      relogio.agora()
+    );
+    assert.deepEqual(origem, {
+      latitude: 0,
+      longitude: 0,
+      timestamp: relogio.agora() - idadeMs,
+      precisao: 8,
+    });
+  }
+
+  assert.equal(obterPosicaoHistoricaParaRotaReferencia(
+    criarPosicao(relogio, 0, 0, {
+      registradaEm: relogio.agora() - 30 * 60_000,
+      precisao: 101,
+    }),
+    relogio.agora()
+  ), null);
+});
+
+test('rota histórica é calculada uma vez com OSRM e falha não produz geometria fictícia', async () => {
+  const relogio = criarRelogio();
+  const posicaoAntiga = criarPosicao(relogio, -23.55, -46.63, {
+    registradaEm: relogio.agora() - 30 * 60_000,
+  });
+  const chamadas = [];
+  const rota = await calcularRotaReferenciaHistorica({
+    posicao: posicaoAntiga,
+    destino: 'Santos',
+    agora: relogio.agora(),
+    calcularRota: criarCalculadorDeTeste(chamadas),
+  });
+
+  assert.equal(rota.sucesso, true);
+  assert.equal(rota.referenciaHistorica, true);
+  assert.equal(chamadas.length, 1);
+  assert.equal(chamadas[0].posicao.latitude, posicaoAntiga.latitude);
+  assert.equal(chamadas[0].destino, 'Santos');
+
+  const falha = await calcularRotaReferenciaHistorica({
+    posicao: posicaoAntiga,
+    destino: 'Santos',
+    agora: relogio.agora(),
+    calcularRota: async () => ({ sucesso: false, erro: 'OSRM indisponível', coordenadas: [] }),
+  });
+  assert.deepEqual(falha, { sucesso: false, erro: 'OSRM indisponível' });
+});
+
+test('rota calculada permanece quando a posição passa de 90 segundos sem novos pontos', async () => {
+  for (const idadeMs of [91_000, 120_000, 30 * 60_000]) {
+    const relogio = criarRelogio();
+    let chamadas = 0;
+    const rastreador = criarRastreador(relogio, async (posicao) => {
+      chamadas += 1;
+      return { sucesso: true, coordenadas: [[posicao.latitude, posicao.longitude], [0, 0.02]] };
+    });
+    rastreador.atualizar(criarPosicao(relogio, 0, 0), 'Destino final');
+    await relogio.avancar(0);
+    const rotaValida = rastreador.obterRota();
+
+    await relogio.avancar(idadeMs);
+    const resultado = rastreador.atualizar(criarPosicao(relogio, 0, 0, {
+      registradaEm: relogio.agora() - idadeMs,
+    }), 'Destino final');
+
+    assert.equal(resultado.motivo, 'posicao_antiga');
+    assert.equal(rastreador.obterRota(), rotaValida);
+    assert.equal(chamadas, 1);
+    assert.equal(relogio.quantidadeTimers(), 0);
+    rastreador.encerrar();
+  }
+});
+
+test('nova posição válida após intervalo longo retoma o recálculo dinâmico', async () => {
+  const relogio = criarRelogio();
+  const chamadas = [];
+  const rastreador = criarRastreador(relogio, criarCalculadorDeTeste(chamadas));
+  rastreador.atualizar(criarPosicao(relogio, 0, 0), 'Destino final');
+  await relogio.avancar(0);
+  const rotaAnterior = rastreador.obterRota();
+
+  await relogio.avancar(30 * 60_000);
+  const novaPosicao = criarPosicao(relogio, 0, 0.001);
+  const resultado = rastreador.atualizar(novaPosicao, 'Destino final');
+  assert.equal(resultado.motivo, 'progresso');
+  await relogio.avancar(PARAMETROS_RECALCULO_ROTA.debounceMs);
+
+  assert.equal(chamadas.length, 2);
+  assert.equal(rastreador.obterRota().origem.longitude, novaPosicao.longitude);
+  assert.notEqual(rastreador.obterRota(), rotaAnterior);
+  rastreador.encerrar();
+});
+
+test('troca do destino invalida a geometria anterior mesmo com GPS antigo', async () => {
+  const relogio = criarRelogio();
+  const publicadas = [];
+  const rastreador = criarRastreador(
+    relogio,
+    criarCalculadorDeTeste([]),
+    (rota) => publicadas.push(rota)
+  );
+  rastreador.atualizar(criarPosicao(relogio, 0, 0), 'Destino anterior');
+  await relogio.avancar(0);
+  assert.ok(rastreador.obterRota());
+
+  await relogio.avancar(91_000);
+  const resultado = rastreador.atualizar(criarPosicao(relogio, 0, 0, {
+    registradaEm: relogio.agora() - 91_000,
+  }), 'Destino novo');
+
+  assert.equal(resultado.motivo, 'posicao_antiga');
+  assert.equal(rastreador.obterRota(), null);
+  assert.equal(publicadas[publicadas.length - 1], null);
+  rastreador.encerrar();
 });

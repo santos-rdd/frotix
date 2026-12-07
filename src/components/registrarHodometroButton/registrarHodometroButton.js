@@ -14,7 +14,11 @@ import {
   calcularGeometriaDaPosicao,
   obterCoordenadas,
 } from '../../services/roteamentoService.js';
-import { criarControladorRota } from '../../services/routeProgressService.js';
+import {
+  calcularRotaReferenciaHistorica,
+  criarControladorRota,
+  obterPosicaoHistoricaParaRotaReferencia,
+} from '../../services/routeProgressService.js';
 import {
   PARAMETROS_CAMERA_RASTREAMENTO,
   SCRIPT_CALCULAR_CENTRO_CAMERA,
@@ -31,8 +35,12 @@ import {
   montarMarcadoresRota,
   obterPontosRecentralizacao,
   selecionarUltimasPosicoesConhecidas,
-  selecionarPosicoesAtuaisValidas,
 } from '../../services/mapPresentationService.js';
+import {
+  LEAFLET_RESOURCES_HTML,
+  MAP_WEBVIEW_USER_AGENT,
+  SCRIPT_CONFIGURAR_CAMADA_TILES,
+} from '../../services/mapTilesService.js';
 
 const { width } = Dimensions.get('window');
 const MAP_WIDTH = width - 40;
@@ -98,7 +106,7 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=yes" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  ${LEAFLET_RESOURCES_HTML}
   <style>
     html, body, #map {
       width: 100%;
@@ -124,7 +132,6 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
       filter: hue-rotate(-90deg);
     }
   </style>
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 </head>
 <body>
   <div id="map"></div>
@@ -159,6 +166,10 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
         window.parent.postMessage(mensagem, '*');
       }
     };
+    window.reportarStatusMapa = reportar;
+    if (window.__frotixLeafletCssUnavailable || window.__frotixLeafletJsUnavailable) {
+      reportar('leaflet_indisponivel');
+    }
 
     let interacaoMapaAtiva = false;
     function reportarInteracaoMapa(ativa) {
@@ -173,7 +184,7 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
     }
 
     conectarInteracaoMapa(document.getElementById('map'), window, reportarInteracaoMapa);
-    window.onerror = () => reportar('indisponivel');
+    window.onerror = () => reportar('erro_script');
 
     function executarMovimentoProgramatico(acao) {
       movimentoProgramatico = true;
@@ -198,15 +209,11 @@ function generateLeafletHTML(monitorarTodas = false, modoMotorista = false) {
       if (mapa) return;
       mapa = L.map('map', { zoomControl: true, attributionControl: true })
         .setView(coordenadaInicial, 14);
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap contributors'
-      }).addTo(mapa);
+      ${SCRIPT_CONFIGURAR_CAMADA_TILES}
       marcadores = L.layerGroup().addTo(mapa);
       camadaRotas = L.layerGroup().addTo(mapa);
       camadaExtremos = L.layerGroup().addTo(mapa);
       iconeChegada = new L.Icon.Default({ className: 'frotix-marker-chegada' });
-      mapa.on('tileerror', () => reportar('tiles_indisponiveis'));
       mapa.on('movestart zoomstart', pausarAcompanhamentoManual);
     }
 
@@ -482,20 +489,24 @@ export default function MapCardWithButton({
 }) {
   const [posicoesRemotas, setPosicoesRemotas] = useState([]);
   const [erroMapa, setErroMapa] = useState(null);
+  const [erroTiles, setErroTiles] = useState(null);
   const [consultaPosicoesConcluida, setConsultaPosicoesConcluida] = useState(false);
   const [iframeCarregado, setIframeCarregado] = useState(false);
   const [agora, setAgora] = useState(Date.now());
   const [rotasPlanejadas, setRotasPlanejadas] = useState([]);
   const [referenciasOrigem, setReferenciasOrigem] = useState([]);
+  const rotasPlanejadasRef = useRef(rotasPlanejadas);
   const webViewRef = useRef(null);
   const iframeRef = useRef(null);
   const controladoresRotaRef = useRef(new Map());
   const diagnosticosRotaRef = useRef(new Map());
   const motoristaPorViagemRef = useRef(new Map());
+  const tentativasRotaHistoricaRef = useRef(new Map());
   const viagensAtuaisRef = useRef(new Map());
   const mapaProntoRef = useRef(false);
   const recentralizacaoPendenteRef = useRef(false);
   const pontosRecentralizacaoRef = useRef([]);
+  rotasPlanejadasRef.current = rotasPlanejadas;
 
   const viagemAtiva = Boolean(viagem) &&
     (!viagem.status || ['em_transito', 'EM_ANDAMENTO'].includes(viagem.status));
@@ -597,11 +608,6 @@ export default function MapCardWithButton({
     () => modoMotorista ? posicoes : selecionarUltimasPosicoesConhecidas(posicoes),
     [modoMotorista, posicoes]
   );
-  const posicoesValidadas = useMemo(
-    () => modoMotorista ? posicoesConhecidas : selecionarPosicoesAtuaisValidas(posicoesConhecidas, agora),
-    [agora, modoMotorista, posicoesConhecidas]
-  );
-
   const coordenadas = useMemo(
     () => posicoesConhecidas
       .map((posicao) => {
@@ -638,9 +644,11 @@ export default function MapCardWithButton({
           }
           : null;
       } else {
-        const candidatas = posicoesValidadas.filter((registro) =>
-          String(registro.viagemId || registro.id_viagem || '') === id
-        );
+        const candidatas = posicoesConhecidas.filter((registro) => {
+          if (String(registro.viagemId || registro.id_viagem || '') !== id) return false;
+          const estado = classificarPosicaoGps(registro, agora);
+          return Boolean(estado.coordenadas) && estado.estado !== 'motorista_divergente';
+        });
         posicao = candidatas
           .slice()
           .sort((a, b) =>
@@ -658,7 +666,7 @@ export default function MapCardWithButton({
         posicao,
       };
     });
-  }, [modoMotorista, monitorarTodas, posicaoLocal, posicoesValidadas, posicoesRemotas, viagem, viagemAtiva]);
+  }, [agora, modoMotorista, monitorarTodas, posicaoLocal, posicoesConhecidas, posicoesRemotas, viagem, viagemAtiva]);
   const chaveViagensComTrajeto = JSON.stringify(viagensComTrajeto);
   const chaveVisibilidadeRotas = JSON.stringify(
     viagensComTrajeto.map((item) => ({
@@ -713,16 +721,12 @@ export default function MapCardWithButton({
     [viagensComTrajeto]
   );
   const rotasAtivas = useMemo(
-    () => filtrarRotasAtivas(
-      rotasPlanejadas,
-      JSON.parse(chaveVisibilidadeRotas),
-      modoMotorista
-    ),
-    [chaveVisibilidadeRotas, modoMotorista, rotasPlanejadas]
+    () => filtrarRotasAtivas(rotasPlanejadas, JSON.parse(chaveVisibilidadeRotas)),
+    [chaveVisibilidadeRotas, rotasPlanejadas]
   );
   const marcadoresRota = useMemo(
-    () => montarMarcadoresRota(rotasAtivas, origensAtivas, modoMotorista),
-    [modoMotorista, origensAtivas, rotasAtivas]
+    () => montarMarcadoresRota(rotasAtivas),
+    [rotasAtivas]
   );
   const pontosRecentralizacao = useMemo(
     () => obterPontosRecentralizacao({
@@ -740,6 +744,9 @@ export default function MapCardWithButton({
     const viagensComDestino = viagens.filter((item) => String(item.destino ?? '').trim());
     const idsAtivos = new Set(viagensComDestino.map((item) => item.id));
     viagensAtuaisRef.current = new Map(viagens.map((item) => [item.id, item]));
+    for (const id of tentativasRotaHistoricaRef.current.keys()) {
+      if (!idsAtivos.has(id)) tentativasRotaHistoricaRef.current.delete(id);
+    }
 
     for (const [id, controlador] of controladoresRotaRef.current) {
       if (!idsAtivos.has(id)) {
@@ -751,7 +758,15 @@ export default function MapCardWithButton({
     }
 
     setRotasPlanejadas((atuais) => {
-      const filtradas = atuais.filter((rota) => idsAtivos.has(rota.id));
+      const viagensPorId = new Map(viagensComDestino.map((item) => [item.id, item]));
+      const filtradas = atuais.filter((rota) => {
+        const viagemAtual = viagensPorId.get(rota.id);
+        if (!idsAtivos.has(rota.id) || !viagemAtual) return false;
+        if (String(rota.destino ?? '').trim() !== String(viagemAtual.destino ?? '').trim()) return false;
+        return rota.motoristaId == null ||
+          viagemAtual.motoristaId == null ||
+          String(rota.motoristaId) === String(viagemAtual.motoristaId);
+      });
       return filtradas.length === atuais.length ? atuais : filtradas;
     });
 
@@ -774,17 +789,14 @@ export default function MapCardWithButton({
       motoristaPorViagemRef.current.set(item.id, motoristaId);
 
       if (!modoMotorista && !item.posicao) {
-        controladoresRotaRef.current.get(item.id)?.encerrar();
-        controladoresRotaRef.current.delete(item.id);
-        setRotasPlanejadas((atuais) => atuais.filter((rota) => rota.id !== item.id));
-        diagnosticosRotaRef.current.delete(item.id);
         return;
       }
 
       let controlador = controladoresRotaRef.current.get(item.id);
       if (!controlador) {
         controlador = criarControladorRota({
-          calcularRota: calcularGeometriaDaPosicao,
+          calcularRota: (posicao, destino) =>
+            calcularGeometriaDaPosicao(posicao, destino, item.id),
           aoAtualizarRota: (rota) => {
             setRotasPlanejadas((atuais) => {
               const semRotaAnterior = atuais.filter((atual) => atual.id !== item.id);
@@ -796,6 +808,7 @@ export default function MapCardWithButton({
                   origem: viagemAtual?.origem,
                   destino: rota.destino || viagemAtual?.destino,
                   coordenadas: rota.coordenadas,
+                  referenciaHistorica: false,
                 }]
                 : semRotaAnterior;
             });
@@ -807,6 +820,87 @@ export default function MapCardWithButton({
         controladoresRotaRef.current.set(item.id, controlador);
       }
       const resultado = controlador.atualizar(item.posicao, item.destino);
+      if (
+        !modoMotorista &&
+        resultado.motivo === 'posicao_antiga' &&
+        item.posicao
+      ) {
+        const origemHistorica = obterPosicaoHistoricaParaRotaReferencia(item.posicao);
+        if (origemHistorica) {
+          const destino = String(item.destino ?? '').trim();
+          const assinatura = JSON.stringify([
+            item.id,
+            motoristaId,
+            destino,
+            origemHistorica.latitude,
+            origemHistorica.longitude,
+            origemHistorica.timestamp,
+          ]);
+          const rotaExistente = rotasPlanejadasRef.current.some((rota) =>
+            rota.id === item.id &&
+            String(rota.destino ?? '').trim() === destino &&
+            (rota.motoristaId == null || motoristaId === '' ||
+              String(rota.motoristaId) === motoristaId) &&
+            Array.isArray(rota.coordenadas) &&
+            rota.coordenadas.length >= 2
+          );
+          if (
+            !rotaExistente &&
+            tentativasRotaHistoricaRef.current.get(item.id) !== assinatura
+          ) {
+            tentativasRotaHistoricaRef.current.set(item.id, assinatura);
+            calcularRotaReferenciaHistorica({
+              posicao: item.posicao,
+              destino,
+              calcularRota: (posicao, destinoAtual) =>
+                calcularGeometriaDaPosicao(posicao, destinoAtual, item.id),
+            }).then((rota) => {
+              if (!rota?.sucesso) {
+                if (rota?.erro) console.warn('[Mapa] Rota histórica indisponível.', rota.erro);
+                return;
+              }
+              const viagemAtual = viagensAtuaisRef.current.get(item.id);
+              const origemAtual = obterPosicaoHistoricaParaRotaReferencia(viagemAtual?.posicao);
+              const assinaturaAtual = origemAtual
+                ? JSON.stringify([
+                  viagemAtual.id,
+                  String(viagemAtual.motoristaId ?? ''),
+                  String(viagemAtual.destino ?? '').trim(),
+                  origemAtual.latitude,
+                  origemAtual.longitude,
+                  origemAtual.timestamp,
+                ])
+                : null;
+              if (assinaturaAtual !== assinatura) return;
+
+              setRotasPlanejadas((atuais) => {
+                const rotaAtual = atuais.find((rota) =>
+                  rota.id === item.id &&
+                  String(rota.destino ?? '').trim() === destino &&
+                  (rota.motoristaId == null || motoristaId === '' ||
+                    String(rota.motoristaId) === motoristaId) &&
+                  Array.isArray(rota.coordenadas) &&
+                  rota.coordenadas.length >= 2
+                );
+                if (rotaAtual) return atuais;
+                return [
+                  ...atuais.filter((atual) => atual.id !== item.id),
+                  {
+                    id: item.id,
+                    motoristaId: viagemAtual.motoristaId ?? null,
+                    origem: viagemAtual.origem,
+                    destino: rota.destino,
+                    coordenadas: rota.coordenadas,
+                    referenciaHistorica: true,
+                  },
+                ];
+              });
+            }).catch((erro) => {
+              console.warn('[Mapa] Rota histórica indisponível.', erro?.message || erro);
+            });
+          }
+        }
+      }
       if (!resultado.aceita && resultado.motivo !== 'posicao_repetida') {
         if (modoMotorista && diagnosticosRotaRef.current.get(item.id) !== resultado.motivo) {
           console.warn('[Mapa] Rota dinâmica aguardando posição GPS válida.', resultado.motivo);
@@ -825,6 +919,7 @@ export default function MapCardWithButton({
     controladoresRotaRef.current.clear();
     diagnosticosRotaRef.current.clear();
     motoristaPorViagemRef.current.clear();
+    tentativasRotaHistoricaRef.current.clear();
     viagensAtuaisRef.current.clear();
   }, []);
 
@@ -954,10 +1049,24 @@ export default function MapCardWithButton({
     }
     if (mensagem?.tipo !== 'mapa') return;
 
-    setErroMapa(mensagem.status === 'disponivel'
-      ? null
-      : 'Os mapas do OpenStreetMap estão indisponíveis no momento.');
+    if (mensagem.status === 'tiles_disponiveis') {
+      setErroTiles(null);
+      return;
+    }
+    if (mensagem.status === 'tiles_indisponiveis') {
+      setErroTiles('Os mapas do OpenStreetMap estão indisponíveis no momento.');
+      return;
+    }
+    if (
+      mensagem.status === 'indisponivel' ||
+      mensagem.status === 'erro_script' ||
+      mensagem.status === 'leaflet_indisponivel'
+    ) {
+      setErroMapa('Não foi possível carregar o mapa.');
+      return;
+    }
     if (mensagem.status === 'disponivel') {
+      setErroMapa(null);
       mapaProntoRef.current = true;
       if (recentralizacaoPendenteRef.current) {
         recentralizacaoPendenteRef.current = false;
@@ -984,6 +1093,8 @@ export default function MapCardWithButton({
       setErroMapa('Não foi possível carregar o mapa.');
     }
   }, [processarMensagemMapa]);
+
+  const erroMapaExibicao = erroRastreamento || erroMapa || erroTiles;
 
   if (!deveExibirMapa) {
     return (
@@ -1021,6 +1132,7 @@ export default function MapCardWithButton({
               ref={webViewRef}
               source={{ html: htmlContent }}
               style={styles.webView}
+              userAgent={MAP_WEBVIEW_USER_AGENT}
               originWhitelist={['*']}
               javaScriptEnabled={true}
               domStorageEnabled={true}
@@ -1031,14 +1143,12 @@ export default function MapCardWithButton({
               onLoadEnd={() => webViewRef.current?.injectJavaScript(scriptMapa)}
               onMessage={receberStatusMapa}
               onError={() => setErroMapa('Não foi possível carregar o mapa.')}
-              onHttpError={() => setErroMapa('Os mapas do OpenStreetMap estão indisponíveis no momento.')}
             />
           )
         ) : (
           modoMotorista || (!monitorarTodas && !viagem) ? (
             <Text style={styles.routeText}>
-              {erroRastreamento ||
-                erroMapa ||
+              {erroMapaExibicao ||
                 (modoMotorista
                   ? 'Aguardando uma posição GPS válida da viagem.'
                   : mensagemPosicoesVazias)}
@@ -1076,8 +1186,8 @@ export default function MapCardWithButton({
             <Text style={styles.routeText} numberOfLines={1}>
               {viagem.origem} ➔ {viagem.destino}
             </Text>
-            {erroRastreamento || erroMapa ? (
-              <Text style={styles.routeText} numberOfLines={2}>{erroRastreamento || erroMapa}</Text>
+            {erroMapaExibicao ? (
+              <Text style={styles.routeText} numberOfLines={2}>{erroMapaExibicao}</Text>
             ) : !modoMotorista && !monitorarTodas && coordenadas.length === 0 ? (
               <Text style={styles.routeText}>{textoStatusPosicao}</Text>
             ) : null}
@@ -1102,8 +1212,8 @@ export default function MapCardWithButton({
               <Text style={styles.plateText}>{posicoes.length} viagens</Text>
             </View>
             {botaoRecentralizar}
-            {erroMapa ? <Text style={styles.routeText}>{erroMapa}</Text> : null}
-            {!erroMapa && coordenadas.length === 0 && !estadosPosicoes.some(({ estado }) => estado.estado === 'sem_posicao') ? (
+            {erroMapaExibicao ? <Text style={styles.routeText}>{erroMapaExibicao}</Text> : null}
+            {!erroMapaExibicao && coordenadas.length === 0 && !estadosPosicoes.some(({ estado }) => estado.estado === 'sem_posicao') ? (
               <Text style={styles.routeText}>
                 {estadosPosicoes.length === 0 ? MENSAGEM_SEM_VIAGENS_ATIVAS : mensagemPosicoesVazias}
               </Text>

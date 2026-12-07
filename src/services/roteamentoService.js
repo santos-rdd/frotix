@@ -238,8 +238,9 @@ async function calcularRotaOsrm(coordsOrigem, coordsDestino) {
   return promessa;
 }
 
-async function calcularGeometriaOsrm(coordsOrigem, coordsDestino) {
-  const chave = `${coordsOrigem[0]},${coordsOrigem[1]};${coordsDestino[0]},${coordsDestino[1]}`;
+async function calcularGeometriaOsrm(coordsOrigem, coordsDestino, escopoCache = null) {
+  const chaveBase = `${coordsOrigem[0]},${coordsOrigem[1]};${coordsDestino[0]},${coordsDestino[1]}`;
+  const chave = escopoCache == null ? chaveBase : `${escopoCache}|${chaveBase}`;
 
   if (cacheGeometrias.has(chave)) {
     return cacheGeometrias.get(chave);
@@ -463,7 +464,7 @@ export async function calcularGeometriaRodoviaria(origem, destino) {
   };
 }
 
-export async function calcularGeometriaDaPosicao(posicao, destino) {
+export async function calcularGeometriaDaPosicao(posicao, destino, identificadorViagem = null) {
   const latitudeBruta = posicao?.latitude;
   const longitudeBruta = posicao?.longitude;
   const latitude = latitudeBruta == null || (typeof latitudeBruta === 'string' && !latitudeBruta.trim())
@@ -505,7 +506,14 @@ export async function calcularGeometriaDaPosicao(posicao, destino) {
     };
   }
 
-  const coordenadas = await calcularGeometriaOsrm([latitude, longitude], coordsDestino);
+  const escopoCache = identificadorViagem == null
+    ? null
+    : JSON.stringify([String(identificadorViagem), normDestino]);
+  const coordenadas = await calcularGeometriaOsrm(
+    [latitude, longitude],
+    coordsDestino,
+    escopoCache
+  );
   if (!coordenadas) {
     return {
       sucesso: false,

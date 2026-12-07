@@ -65,6 +65,62 @@ export function validarPosicaoParaRota(posicao, agora = Date.now(), parametros =
   };
 }
 
+export function obterPosicaoHistoricaParaRotaReferencia(
+  posicao,
+  agora = Date.now(),
+  parametros = PARAMETROS_RECALCULO_ROTA
+) {
+  const validacao = validarPosicaoParaRota(posicao, agora, parametros);
+  if (validacao.motivo !== 'posicao_antiga') return null;
+
+  const validacaoHistorica = validarPosicaoParaRota(posicao, agora, {
+    ...parametros,
+    idadeMaximaPosicaoMs: Infinity,
+  });
+  return validacaoHistorica.valida ? validacaoHistorica.posicao : null;
+}
+
+function geometriaValida(resultado) {
+  const coordenadas = resultado?.coordenadas;
+  return resultado?.sucesso === true &&
+    Array.isArray(coordenadas) &&
+    coordenadas.length >= 2 &&
+    coordenadas.every((ponto) =>
+      Array.isArray(ponto) &&
+      ponto.length >= 2 &&
+      Number.isFinite(ponto[0]) &&
+      Number.isFinite(ponto[1])
+    );
+}
+
+export async function calcularRotaReferenciaHistorica({
+  posicao,
+  destino,
+  calcularRota,
+  agora = Date.now(),
+  parametros = PARAMETROS_RECALCULO_ROTA,
+}) {
+  const origem = obterPosicaoHistoricaParaRotaReferencia(posicao, agora, parametros);
+  const destinoNormalizado = String(destino ?? '').trim();
+  if (!origem || !destinoNormalizado || typeof calcularRota !== 'function') return null;
+
+  const resultado = await calcularRota(origem, destinoNormalizado);
+  if (!geometriaValida(resultado)) {
+    return {
+      sucesso: false,
+      erro: resultado?.erro || 'Não foi possível calcular a rota de referência.',
+    };
+  }
+
+  return {
+    sucesso: true,
+    coordenadas: resultado.coordenadas,
+    destino: destinoNormalizado,
+    origem,
+    referenciaHistorica: true,
+  };
+}
+
 export function distanciaEntrePosicoesMetros(a, b) {
   const latitudeA = a.latitude * Math.PI / 180;
   const latitudeB = b.latitude * Math.PI / 180;
@@ -185,24 +241,13 @@ export function criarControladorRota({
     requisicaoAtiva = requisicao;
     try {
       const resultado = await requisicao;
-      const coordenadas = resultado?.coordenadas;
-      const geometriaValida = resultado?.sucesso === true &&
-        Array.isArray(coordenadas) &&
-        coordenadas.length >= 2 &&
-        coordenadas.every((ponto) =>
-          Array.isArray(ponto) &&
-          ponto.length >= 2 &&
-          Number.isFinite(ponto[0]) &&
-          Number.isFinite(ponto[1])
-        );
-
       if (geracaoDaRequisicao !== geracao || encerrado) return;
-      if (!geometriaValida) {
+      if (!geometriaValida(resultado)) {
         aoFalhar(new Error(resultado?.erro || 'Não foi possível recalcular o trajeto.'));
         return;
       }
 
-      rotaAtual = { coordenadas, destino, origem, motivo };
+      rotaAtual = { coordenadas: resultado.coordenadas, destino, origem, motivo };
       distanciaDesdeCalculo = Math.max(0, distanciaDesdeCalculo - distanciaNoInicio);
       pontosForaDaRota = 0;
       aoAtualizarRota(rotaAtual);
@@ -248,6 +293,12 @@ export function criarControladorRota({
       } else {
         distanciaDesdeCalculo = 0;
         pontosForaDaRota = 0;
+        if (rotaAtual) {
+          ultimaPosicao = novaPosicao;
+          ultimaTimestamp = novaPosicao.timestamp;
+          programarRecalculo('progresso');
+          return { aceita: true, motivo: 'progresso' };
+        }
       }
     }
     ultimaPosicao = novaPosicao;

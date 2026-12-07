@@ -1032,11 +1032,11 @@ test('GPS aceita sincronização tardia apenas para posições capturadas antes 
   }
 });
 
-test('Admin e gestor recebem a última posição por registrada_em com motorista e horário de recebimento', async () => {
+test('Admin e gestor recebem a última posição mesmo antiga, ordenada por registro e com motorista', async () => {
   const viagemId = 'd0000000-0000-0000-0000-000000000005';
   const viagemSemPosicaoId = 'd0000000-0000-0000-0000-000000000006';
-  const registradaAntiga = new Date(Date.now() - 10 * 60_000).toISOString();
-  const registradaRecente = new Date(Date.now() - 5 * 60_000).toISOString();
+  const registradaAntiga = new Date(Date.now() - 48 * 60 * 60_000).toISOString();
+  const registradaRecente = new Date(Date.now() - (47 * 60 + 34) * 60_000).toISOString();
   const recebidaAntiga = new Date(Date.now() - 4 * 60_000).toISOString();
   const recebidaRecente = new Date().toISOString();
   fake.tabelas.viagens.push({

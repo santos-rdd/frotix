@@ -204,6 +204,29 @@ test('gestão seleciona somente a posição GPS mais recente ainda válida', () 
   assert.equal(posicoes[0].latitude, -19.9);
 });
 
+test('posições entre 30 e 89 segundos seguem recentes e acima de 90 ficam só como referência', () => {
+  for (const idadeMs of [30_000, 89_000, 91_000, 120_000, 30 * 60_000]) {
+    const posicao = {
+      viagemId: 'viagem-1',
+      latitude: -23.55,
+      longitude: -46.63,
+      registrada_em: new Date(agora - idadeMs).toISOString(),
+      precisao_m: 8,
+    };
+    const estado = classificarPosicaoGps(posicao, agora);
+    const estadoEsperado = idadeMs <= 90_000
+      ? 'recente'
+      : idadeMs <= 120_000
+        ? 'fora_limite_recalculo'
+        : 'desatualizada';
+
+    assert.equal(estado.aceitaParaRota, idadeMs <= 90_000, `${idadeMs} ms`);
+    assert.equal(estado.estado, estadoEsperado, `${idadeMs} ms`);
+    assert.deepEqual(estado.coordenadas, { latitude: -23.55, longitude: -46.63 });
+    assert.equal(selecionarUltimasPosicoesConhecidas([posicao]).length, 1);
+  }
+});
+
 test('posição conhecida é mantida para exibição sem ser elegível para recalcular rota', () => {
   const posicao = {
     viagemId: 'viagem-1',
@@ -347,27 +370,24 @@ test('marcador e recentralização acompanham a última coordenada recebida sem 
   assert.equal(classificarPosicaoGps(conhecida[0], agora).estado, 'desatualizada');
 });
 
-test('origem original permanece referência e destino usa o fim da geometria', () => {
+test('ADMIN mantém posição do motorista e destino sem marcador da origem original', () => {
   const rota = {
     id: 'viagem-atual',
     destino: 'Santos - SP',
-    coordenadas: [[-19.9, -43.9], [-23.96, -46.33]],
+    coordenadas: [[-23.55, -46.63], [-23.96, -46.33]],
   };
-  const origem = {
-    id: 'viagem-atual',
-    origem: 'Curitiba - PR',
-    coordenadas: [-25.4284, -49.2731],
-  };
+  const posicao = selecionarUltimasPosicoesConhecidas([{
+    viagemId: 'viagem-atual',
+    latitude: -23.55,
+    longitude: -46.63,
+    registrada_em: new Date(agora - 30_000).toISOString(),
+    precisao_m: 8,
+  }])[0];
 
+  assert.deepEqual([posicao.latitude, posicao.longitude], [-23.55, -46.63]);
   assert.deepEqual(
-    montarMarcadoresRota([rota], [origem]),
+    montarMarcadoresRota([rota]),
     [
-      {
-        id: 'origem:viagem-atual',
-        tipo: 'origem',
-        coordenadas: [-25.4284, -49.2731],
-        rotulo: 'Origem: Curitiba - PR',
-      },
       {
         id: 'destino:viagem-atual',
         tipo: 'destino',
@@ -376,6 +396,53 @@ test('origem original permanece referência e destino usa o fim da geometria', (
       },
     ]
   );
+});
+
+test('GESTOR_FROTA mantém posição do motorista e destino sem marcador da origem original', () => {
+  const rota = {
+    id: 'viagem-selecionada',
+    destino: 'Santos - SP',
+    coordenadas: [[-19.9, -43.9], [-23.96, -46.33]],
+  };
+  const posicao = selecionarUltimasPosicoesConhecidas([{
+    viagemId: 'viagem-selecionada',
+    latitude: -19.9,
+    longitude: -43.9,
+    registrada_em: new Date(agora - 91_000).toISOString(),
+    precisao_m: 8,
+  }])[0];
+
+  assert.deepEqual([posicao.latitude, posicao.longitude], [-19.9, -43.9]);
+  assert.deepEqual(
+    montarMarcadoresRota([rota]),
+    [{
+      id: 'destino:viagem-selecionada',
+      tipo: 'destino',
+      coordenadas: [-23.96, -46.33],
+      rotulo: 'Destino: Santos - SP',
+    }]
+  );
+});
+
+test('destino usa o fim da geometria e a origem cadastrada não vira marcador', () => {
+  const rota = {
+    id: 'viagem-atual',
+    destino: 'Santos - SP',
+    coordenadas: [[-23.55, -46.63], [-23.96, -46.33]],
+  };
+  const origemOriginal = [-25.4284, -49.2731];
+
+  const marcadores = montarMarcadoresRota([rota]);
+
+  assert.equal(marcadores.some((marcador) => marcador.tipo === 'origem'), false);
+  assert.equal(
+    marcadores.some((marcador) =>
+      marcador.coordenadas[0] === origemOriginal[0] &&
+      marcador.coordenadas[1] === origemOriginal[1]
+    ),
+    false
+  );
+  assert.deepEqual(rota.coordenadas[rota.coordenadas.length - 1], [-23.96, -46.33]);
 });
 
 test('motorista mantém um único marcador de chegada no fim da rota recalculada', () => {
@@ -389,8 +456,8 @@ test('motorista mantém um único marcador de chegada no fim da rota recalculada
     coordenadas: [[-23.5, -46.6], [-23.96, -46.33]],
   };
 
-  const primeiraAtualizacao = montarMarcadoresRota([primeiraRota], [], true);
-  const segundaAtualizacao = montarMarcadoresRota([rotaRecalculada], [], true);
+  const primeiraAtualizacao = montarMarcadoresRota([primeiraRota]);
+  const segundaAtualizacao = montarMarcadoresRota([rotaRecalculada]);
 
   assert.equal(primeiraAtualizacao.length, 1);
   assert.equal(segundaAtualizacao.length, 1);
@@ -434,22 +501,54 @@ test('trocar a viagem ou motorista descarta rotas e pontos anteriores', () => {
     {
       id: 'viagem-atual',
       motoristaId: 'motorista-anterior',
+      destino: 'Santos - SP',
       coordenadas: [[-25.4, -49.2], [-23.96, -46.33]],
     },
     {
       id: 'viagem-anterior',
       motoristaId: 'motorista-atual',
+      destino: 'Santos - SP',
       coordenadas: [[-30.03, -51.21], [-23.96, -46.33]],
     },
     {
       id: 'viagem-atual',
       motoristaId: 'motorista-atual',
+      destino: 'Santos - SP',
       coordenadas: [[-23.5, -46.6], [-23.96, -46.33]],
     },
   ], viagensSelecionadas);
 
   assert.equal(rotas.length, 1);
   assert.deepEqual(rotas[0].coordenadas[0], [-23.5, -46.6]);
+});
+
+test('rota planejada permanece para viagem ativa sem GPS e some ao trocar o destino ou sair do acompanhamento', () => {
+  const rota = {
+    id: 'viagem-ativa',
+    motoristaId: 'motorista-1',
+    destino: 'Santos - SP',
+    coordenadas: [[-23.55, -46.63], [-23.96, -46.33]],
+  };
+
+  assert.deepEqual(
+    filtrarRotasAtivas([rota], [{
+      id: 'viagem-ativa',
+      motoristaId: 'motorista-1',
+      destino: 'Santos - SP',
+      posicao: null,
+    }]),
+    [rota]
+  );
+  assert.deepEqual(
+    filtrarRotasAtivas([rota], [{
+      id: 'viagem-ativa',
+      motoristaId: 'motorista-1',
+      destino: 'Campinas - SP',
+      posicao: null,
+    }]),
+    []
+  );
+  assert.deepEqual(filtrarRotasAtivas([rota], []), []);
 });
 
 test('recentralização da gestão enquadra os pontos com limite amplo de zoom', () => {
