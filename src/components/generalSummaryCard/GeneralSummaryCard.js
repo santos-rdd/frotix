@@ -1,10 +1,17 @@
 import Text from '../robotoText.js';
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import { View, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { Feather } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import Svg, { Circle, G } from 'react-native-svg';
-import { apiFetch } from '../../services/api.js';
+import { apiFetch, obterUsuarioLogado } from '../../services/api.js';
+import {
+  combinarResumoFinanceiro,
+  listarTransacoesFinanceirasLocais,
+  obterResumoFinanceiroConfirmado,
+  salvarResumoFinanceiroConfirmado,
+} from '../../services/financialOfflineViewService.js';
+import { assinarSincronizacaoFinanceira } from '../../services/financialSyncEvents.js';
 
 export default function GeneralSummaryCard({ onMenuPress }) {
   const [totalEntradas, setTotalEntradas] = useState(0);
@@ -13,21 +20,40 @@ export default function GeneralSummaryCard({ onMenuPress }) {
   const isFirstLoad = useRef(true);
 
   const carregarResumo = useCallback(async (isSilent = false) => {
+    if (!isSilent || isFirstLoad.current) setLoading(true);
+    let usuarioId = null;
+    let resumoRemoto = null;
+
     try {
-      if (!isSilent || isFirstLoad.current) {
-        setLoading(true);
-      }
+      const usuario = await obterUsuarioLogado();
+      usuarioId = usuario?.id || usuario?.sub || null;
+    } catch (err) {
+      console.warn('Erro ao identificar usuário do resumo financeiro:', err?.message || err);
+    }
+
+    try {
       const response = await apiFetch('/financeiro/resumo-geral');
-      if (!response.ok) {
-        throw new Error(`Erro na requisição: ${response.status}`);
-      }
+      if (!response.ok) throw new Error(`Erro na requisição: ${response.status}`);
       const data = await response.json();
-      if (data && data.sucesso) {
-        setTotalEntradas(Number(data.totalEntradas) || 0);
-        setTotalSaidas(Number(data.totalSaidas) || 0);
-      }
+      if (!data?.sucesso) throw new Error(data?.mensagem || 'Resposta inválida do resumo financeiro.');
+      resumoRemoto = data;
+      if (usuarioId) await salvarResumoFinanceiroConfirmado(usuarioId, data);
     } catch (err) {
       console.warn('Erro ao carregar dados do GeneralSummaryCard:', err?.message || err);
+    }
+
+    try {
+      const [resumoLocal, transacoesLocais] = await Promise.all([
+        usuarioId ? obterResumoFinanceiroConfirmado(usuarioId) : null,
+        usuarioId ? listarTransacoesFinanceirasLocais(usuarioId) : [],
+      ]);
+      const resumo = combinarResumoFinanceiro(resumoRemoto || resumoLocal, transacoesLocais);
+      if (resumo?.sucesso) {
+        setTotalEntradas(Number(resumo.totalEntradas) || 0);
+        setTotalSaidas(Number(resumo.totalSaidas) || 0);
+      }
+    } catch (err) {
+      console.warn('Erro ao carregar dados financeiros locais:', err?.message || err);
     } finally {
       isFirstLoad.current = false;
       setLoading(false);
@@ -37,12 +63,7 @@ export default function GeneralSummaryCard({ onMenuPress }) {
   useFocusEffect(
     useCallback(() => {
       carregarResumo(true);
-
-      const interval = setInterval(() => {
-        carregarResumo(true);
-      }, 5000);
-
-      return () => clearInterval(interval);
+      return assinarSincronizacaoFinanceira(() => carregarResumo(true));
     }, [carregarResumo])
   );
 

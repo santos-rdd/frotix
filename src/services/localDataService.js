@@ -13,7 +13,14 @@ import {
   obterTransacaoLocal,
 } from '../database/index.js';
 import { preservarArquivoComprovante } from './comprovanteStorageService.js';
+import { notificarSincronizacaoFinanceira } from './financialSyncEvents.js';
 import { validarHodometroFinal } from './odometerValidation.js';
+import {
+  exigeComprovanteFinanceiro,
+  parcelasParaNumero,
+  totalDividaEmCentavos,
+  valorParaCentavos,
+} from '../../shared/financialRules.js';
 
 export async function salvarCadastroLocal(usuarioId, entidade, operacao, dados) {
   if (!usuarioId) {
@@ -208,19 +215,41 @@ export async function salvarTransacaoOffline(usuarioId, dados, anexosEntrada = {
 
   const tipo = String(dados.tipo || dados.actionType || 'saida').toLowerCase();
   const descricao = String(dados.descricao || '').trim();
-  const valor = parseFloat(String(dados.valorParcela || dados.valor || '0').replace(',', '.'));
+  const centavos = valorParaCentavos(dados.valorParcela ?? dados.valor);
+  const valor = centavos === null ? null : centavos / 100;
 
   if (!descricao) {
     throw new Error('Informe a descrição.');
   }
-  if (!(valor > 0)) {
-    throw new Error('Informe um valor maior que zero.');
+  if (valor === null) {
+    throw new Error('Informe um valor entre R$ 0,01 e R$ 999.999,99, com no máximo duas casas decimais.');
   }
+  let centavosTotal = centavos;
   if (tipo === 'divida') {
-    const qtd = parseInt(dados.quantidadeParcelas, 10);
-    if (!(qtd >= 2)) {
-      throw new Error('Uma dívida precisa ter pelo menos 2 parcelas.');
+    const qtd = parcelasParaNumero(dados.quantidadeParcelas);
+    if (qtd === null) {
+      throw new Error('Uma dívida precisa ter de 2 a 360 parcelas.');
     }
+    centavosTotal = totalDividaEmCentavos(valor, qtd);
+    if (centavosTotal === null) {
+      throw new Error('O total da dívida não pode ultrapassar R$ 999.999,99.');
+    }
+    if (dados.valorQuitacaoAntecipada !== undefined && dados.valorQuitacaoAntecipada !== null && dados.valorQuitacaoAntecipada !== '') {
+      const centavosQuitacao = valorParaCentavos(dados.valorQuitacaoAntecipada);
+      if (centavosQuitacao === null || centavosQuitacao > centavosTotal) {
+        throw new Error('Informe uma quitação entre R$ 0,01 e o valor total da dívida.');
+      }
+    }
+  }
+
+  const comprovanteRecebido = Array.isArray(anexosEntrada)
+    ? anexosEntrada.some((arquivo) => typeof arquivo?.uri === 'string' && arquivo.uri.trim())
+    : ['fotos', 'documentos', 'comprovantes'].some((tipoAnexo) =>
+        Array.isArray(anexosEntrada?.[tipoAnexo]) &&
+        anexosEntrada[tipoAnexo].some((arquivo) => typeof arquivo?.uri === 'string' && arquivo.uri.trim())
+      );
+  if (exigeComprovanteFinanceiro(centavosTotal) && !comprovanteRecebido) {
+    throw new Error('Anexe um comprovante ou documento para lançamentos de R$ 10.000,00 ou mais.');
   }
 
   const db = await abrirBanco();
@@ -241,58 +270,76 @@ export async function salvarTransacaoOffline(usuarioId, dados, anexosEntrada = {
     }
   }
 
-  const comprovantesSalvos = [];
+  const arquivosPersistidos = [];
   for (const item of listaProcessar) {
     const arquivoPersistido = await preservarArquivoComprovante(item.anexo.uri);
-    const idComp = await salvarComprovanteLocal(db, {
-      usuarioId,
-      idLancamentoLocal: idLocal,
-      nomeArquivo: arquivoPersistido.nomeArquivo,
-      uriLocal: arquivoPersistido.uriLocal,
-      mimeType: arquivoPersistido.mimeType,
-      tamanhoBytes: arquivoPersistido.tamanhoBytes,
-      status: 'AGUARDANDO_ENVIO',
-    });
-
-    comprovantesSalvos.push({
-      id: idComp,
-      tipoAnexo: item.tipoAnexo,
-      uri: arquivoPersistido.uriLocal,
-      nome: arquivoPersistido.nomeArquivo,
-      mimeType: arquivoPersistido.mimeType,
-    });
+    arquivosPersistidos.push({ ...item, arquivoPersistido });
   }
 
-  const transacaoParaSalvar = {
-    ...dados,
-    id: idLocal,
-    idLocal,
-    usuarioId,
-    tipo,
-    descricao,
-    valorParcela: valor,
-    valor,
-    statusSync: 'PENDENTE',
-    anexosLocais: comprovantesSalvos,
+  let comprovantesSalvos = [];
+  let transacaoParaSalvar;
+  const persistirTransacao = async (bancoTransacional) => {
+    comprovantesSalvos = [];
+    for (const item of arquivosPersistidos) {
+      const { arquivoPersistido } = item;
+      const idComp = await salvarComprovanteLocal(bancoTransacional, {
+        usuarioId,
+        idLancamentoLocal: idLocal,
+        nomeArquivo: arquivoPersistido.nomeArquivo,
+        uriLocal: arquivoPersistido.uriLocal,
+        mimeType: arquivoPersistido.mimeType,
+        tamanhoBytes: arquivoPersistido.tamanhoBytes,
+        status: 'AGUARDANDO_ENVIO',
+      });
+
+      comprovantesSalvos.push({
+        id: idComp,
+        tipoAnexo: item.tipoAnexo,
+        uri: arquivoPersistido.uriLocal,
+        nome: arquivoPersistido.nomeArquivo,
+        mimeType: arquivoPersistido.mimeType,
+      });
+    }
+
+    transacaoParaSalvar = {
+      ...dados,
+      id: idLocal,
+      idLocal,
+      usuarioId,
+      tipo,
+      descricao,
+      valorParcela: valor,
+      valor,
+      statusSync: 'PENDENTE',
+      anexosLocais: comprovantesSalvos,
+    };
+
+    await salvarTransacaoLocal(bancoTransacional, transacaoParaSalvar);
+
+    const chaveColecao = 'colecao_transacoes';
+    const colecaoAtual = (await obterDadoLocal(bancoTransacional, usuarioId, chaveColecao)) || [];
+    const novaColecao = [
+      ...colecaoAtual.filter((t) => t.id !== idLocal),
+      { ...transacaoParaSalvar, criadoEm: new Date().toISOString(), pendenteSincronizacao: true },
+    ];
+    await salvarDadoLocal(bancoTransacional, usuarioId, chaveColecao, novaColecao);
+
+    await adicionarOperacaoSync(bancoTransacional, {
+      id: `sync_${idLocal}`,
+      usuarioId,
+      entidade: 'transacoes',
+      operacao: 'CRIAR',
+      dados: transacaoParaSalvar,
+    });
   };
 
-  await salvarTransacaoLocal(db, transacaoParaSalvar);
+  if (typeof db.withExclusiveTransactionAsync === 'function') {
+    await db.withExclusiveTransactionAsync(persistirTransacao);
+  } else {
+    await db.withTransactionAsync(() => persistirTransacao(db));
+  }
 
-  const chaveColecao = 'colecao_transacoes';
-  const colecaoAtual = (await obterDadoLocal(db, usuarioId, chaveColecao)) || [];
-  const novaColecao = [
-    ...colecaoAtual.filter((t) => t.id !== idLocal),
-    { ...transacaoParaSalvar, criadoEm: new Date().toISOString(), pendenteSincronizacao: true },
-  ];
-  await salvarDadoLocal(db, usuarioId, chaveColecao, novaColecao);
-
-  await adicionarOperacaoSync(db, {
-    id: `sync_${idLocal}`,
-    usuarioId,
-    entidade: 'transacoes',
-    operacao: 'CRIAR',
-    dados: transacaoParaSalvar,
-  });
+  notificarSincronizacaoFinanceira({ tipo: 'transacao_local', usuarioId: String(usuarioId), idLocal });
 
   return {
     id: idLocal,

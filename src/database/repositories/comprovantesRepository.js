@@ -64,13 +64,22 @@ export async function listarComprovantesPorLancamentoLocal(db, idLancamentoLocal
   );
 }
 
-export async function atualizarStatusComprovante(db, id, status, caminhoRemoto = null, erro = null) {
+export async function atualizarStatusComprovante(
+  db,
+  id,
+  status,
+  caminhoRemoto = null,
+  erro = null,
+  idLancamentoRemoto = null
+) {
   const agora = new Date().toISOString();
   await db.runAsync(
     `UPDATE comprovantes_locais
-     SET status = ?, caminho_remoto = COALESCE(?, caminho_remoto), erro = ?, tentativas = tentativas + 1, atualizado_em = ?
+     SET status = ?, caminho_remoto = COALESCE(?, caminho_remoto),
+         id_lancamento_remoto = COALESCE(?, id_lancamento_remoto),
+         erro = ?, tentativas = tentativas + 1, atualizado_em = ?
      WHERE id = ?`,
-    [status, caminhoRemoto, erro, agora, id]
+    [status, caminhoRemoto, idLancamentoRemoto, erro, agora, id]
   );
 }
 

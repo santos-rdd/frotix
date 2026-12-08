@@ -19,6 +19,7 @@ import {
   obterIdRemoto,
   obterComprovanteLocal,
   listarComprovantesPorLancamentoLocal,
+  atualizarStatusComprovante,
 } from '../../src/database/repositories/comprovantesRepository.js';
 import {
   salvarDadoLocal,
@@ -52,6 +53,7 @@ import {
   salvarUsuariosLocais,
   listarUsuariosLocais,
 } from '../../src/services/localDataService.js';
+import { definirFileSystem } from '../../src/services/comprovanteStorageService.js';
 import {
   definirNetInfo,
   iniciarMonitorConectividade,
@@ -59,6 +61,15 @@ import {
   recuperarOperacoesInterrompidas,
   sincronizarOperacoes,
 } from '../../src/services/syncService.js';
+import { assinarSincronizacaoFinanceira } from '../../src/services/financialSyncEvents.js';
+import {
+  combinarAtividadesRecentes,
+  combinarResumoFinanceiro,
+  obterAtividadesFinanceirasConfirmadas,
+  obterResumoFinanceiroConfirmado,
+  salvarAtividadesFinanceirasConfirmadas,
+  salvarResumoFinanceiroConfirmado,
+} from '../../src/services/financialOfflineViewService.js';
 import { definirInstanciaBanco } from '../../src/database/index.js';
 
 function criarBancoMemoria() {
@@ -70,10 +81,35 @@ function criarBancoMemoria() {
 
   return {
     tabelas: { syncQueue, dadosLocais, comprovantes, idMappings, transacoes },
+    falharInsercaoFila: false,
+    async withExclusiveTransactionAsync(callback) {
+      const tabelasOriginais = Object.fromEntries(
+        Object.entries(this.tabelas).map(([nome, tabela]) => [
+          nome,
+          new Map(Array.from(tabela.entries(), ([id, valor]) => [id, structuredClone(valor)])),
+        ])
+      );
+      try {
+        await callback(this);
+      } catch (erro) {
+        for (const [nome, tabela] of Object.entries(tabelasOriginais)) {
+          this.tabelas[nome].clear();
+          for (const [id, valor] of tabela) this.tabelas[nome].set(id, valor);
+        }
+        throw erro;
+      }
+    },
+    async withTransactionAsync(callback) {
+      return this.withExclusiveTransactionAsync(() => callback());
+    },
     async runAsync(sql, params = []) {
       const sqlNorm = sql.replace(/\s+/g, ' ').trim();
 
       if (sqlNorm.startsWith('INSERT INTO sync_queue')) {
+        if (this.falharInsercaoFila) {
+          this.falharInsercaoFila = false;
+          throw new Error('Falha simulada ao enfileirar transação.');
+        }
         const [id, usuario_id, entidade, operacao, dados, criado_em, atualizado_em] = params;
         syncQueue.set(id, {
           id,
@@ -229,11 +265,12 @@ function criarBancoMemoria() {
       }
 
       if (sqlNorm.startsWith('UPDATE comprovantes_locais SET status = ?, caminho_remoto = COALESCE(?, caminho_remoto)')) {
-        const [status, caminho_remoto, erro, atualizado_em, id] = params;
+        const [status, caminho_remoto, id_lancamento_remoto, erro, atualizado_em, id] = params;
         const c = comprovantes.get(id);
         if (c) {
           c.status = status;
           if (caminho_remoto) c.caminho_remoto = caminho_remoto;
+          if (id_lancamento_remoto) c.id_lancamento_remoto = id_lancamento_remoto;
           c.erro = erro;
           c.tentativas = (c.tentativas || 0) + 1;
           c.atualizado_em = atualizado_em;
@@ -595,10 +632,7 @@ test('preservação de arquivos locais e metadados de comprovantes durante falha
   assert.equal(antes.uri_local, uriOriginal);
   assert.equal(antes.status, 'AGUARDANDO_ENVIO');
 
-  await db.runAsync(
-    'UPDATE comprovantes_locais SET status = ?, caminho_remoto = COALESCE(?, caminho_remoto)',
-    ['AGUARDANDO_ENVIO', null, 'Timeout de rede', new Date().toISOString(), compId]
-  );
+  await atualizarStatusComprovante(db, compId, 'AGUARDANDO_ENVIO', null, 'Timeout de rede');
 
   const depois = await obterComprovanteLocal(db, compId);
   assert.equal(depois.uri_local, uriOriginal);
@@ -653,6 +687,10 @@ test('cadastro offline de receita: validação, gravação no SQLite e enfileira
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_fin_1';
+  let eventoLocal;
+  const cancelarInscricao = assinarSincronizacaoFinanceira((evento) => {
+    eventoLocal = evento;
+  });
 
   const tx = await salvarTransacaoOffline(usuarioId, {
     tipo: 'entrada',
@@ -661,20 +699,52 @@ test('cadastro offline de receita: validação, gravação no SQLite e enfileira
     data: '2026-11-20',
     clienteOuVeiculo: 'Cliente ABC',
   });
+  cancelarInscricao();
 
   assert.ok(tx.id.startsWith('local_tx_'));
   assert.equal(tx.tipo, 'entrada');
   assert.equal(tx.valorParcela, 1500.50);
   assert.equal(tx.statusSync, 'PENDENTE');
+  assert.equal(eventoLocal.tipo, 'transacao_local');
+  assert.equal(eventoLocal.idLocal, tx.id);
 
   const salva = await obterTransacaoOffline(tx.id);
   assert.equal(salva.descricao, 'Frete Rio Claro');
   assert.equal(salva.tipo, 'ENTRADA');
+  const resumo = combinarResumoFinanceiro({
+    sucesso: true,
+    totalEntradas: 100,
+    totalSaidas: 200,
+    detalhes: { somaEntradas: 100, somaSaidas: 150, somaParcelasDivida: 50, dividasPendentes: 50, dividasPagas: 0 },
+  }, await listarTransacoesLocais(usuarioId));
+  assert.equal(resumo.totalEntradas, 1600.5);
+  const atividades = combinarAtividadesRecentes([], await listarTransacoesLocais(usuarioId));
+  assert.equal(atividades.length, 1);
+  assert.equal(atividades[0].id, tx.id);
+  assert.equal(atividades[0].titulo, 'Frete Rio Claro');
+  assert.equal(atividades[0].valor, '+ R$ 1.500,50');
+  assert.equal(atividades[0].saldoApos, 'Pendente de sincronização');
 
   const itensQueue = await listarOperacoesPendentes(db, usuarioId);
   assert.equal(itensQueue.length, 1);
   assert.equal(itensQueue[0].entidade, 'transacoes');
   assert.equal(itensQueue[0].operacao, 'CRIAR');
+});
+
+test('cache confirmado de resumo e atividades permanece após reabrir a Home', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_fin_cache';
+  const resumo = { sucesso: true, totalEntradas: 1200, totalSaidas: 300 };
+  const atividades = [{ id: 'remote_1', titulo: 'Frete confirmado', tipo: 'entrada' }];
+
+  await salvarResumoFinanceiroConfirmado(usuarioId, resumo);
+  await salvarAtividadesFinanceirasConfirmadas(usuarioId, atividades);
+  definirInstanciaBanco(null);
+  definirInstanciaBanco(db);
+
+  assert.deepEqual(await obterResumoFinanceiroConfirmado(usuarioId), resumo);
+  assert.deepEqual(await obterAtividadesFinanceirasConfirmadas(usuarioId), atividades);
 });
 
 test('cadastro offline de despesa: gravação correta e persistência', async () => {
@@ -697,6 +767,16 @@ test('cadastro offline de despesa: gravação correta e persistência', async ()
   assert.equal(tLocal.tipo, 'SAIDA');
   assert.equal(tLocal.valor, 450);
   assert.equal(tLocal.id_viagem, 'local_rota_teste');
+  const resumo = combinarResumoFinanceiro({
+    sucesso: true,
+    totalEntradas: 1000,
+    totalSaidas: 200,
+    detalhes: { somaEntradas: 1000, somaSaidas: 150, somaParcelasDivida: 50, dividasPendentes: 50, dividasPagas: 0 },
+  }, await listarTransacoesLocais(usuarioId));
+  assert.equal(resumo.totalSaidas, 650);
+  const atividades = combinarAtividadesRecentes([], await listarTransacoesLocais(usuarioId));
+  assert.equal(atividades[0].titulo, 'Diesel Posto Graal');
+  assert.equal(atividades[0].valor, '- R$ 450,00');
 
   const pendencia = (await listarOperacoesPendentes(db, usuarioId))[0];
   const dadosPendentes = typeof pendencia.dados === 'string' ? JSON.parse(pendencia.dados) : pendencia.dados;
@@ -717,24 +797,232 @@ test('cadastro offline de dívida parcelada: exige pelo menos 2 parcelas e armaz
         quantidadeParcelas: 1,
       });
     },
-    /pelo menos 2 parcelas/
+    /de 2 a 360 parcelas/
   );
 
   const divida = await salvarTransacaoOffline(usuarioId, {
     tipo: 'divida',
     descricao: 'Seguro Frota',
-    valorParcela: 800,
+    valorParcela: 700,
     quantidadeParcelas: 6,
     vencimentoPrimeira: '2026-12-05',
     credor: 'Porto Seguro',
-    valorQuitacaoAntecipada: 4500,
+    valorQuitacaoAntecipada: 4000,
   });
 
   assert.equal(divida.tipo, 'divida');
   const dLocal = await obterTransacaoOffline(divida.id);
   assert.equal(dLocal.quantidade_parcelas, 6);
   assert.equal(dLocal.credor, 'Porto Seguro');
-  assert.equal(dLocal.valor_quitacao_antecipada, 4500);
+  assert.equal(dLocal.valor_quitacao_antecipada, 4000);
+  const resumo = combinarResumoFinanceiro({
+    sucesso: true,
+    totalEntradas: 5000,
+    totalSaidas: 1000,
+    detalhes: { somaEntradas: 5000, somaSaidas: 500, somaParcelasDivida: 500, dividasPendentes: 200, dividasPagas: 300 },
+  }, await listarTransacoesLocais(usuarioId));
+  assert.equal(resumo.totalSaidas, 5200);
+  assert.equal(resumo.detalhes.somaParcelasDivida, 4700);
+  assert.equal(resumo.detalhes.dividasPendentes, 4400);
+  const atividades = combinarAtividadesRecentes([], await listarTransacoesLocais(usuarioId));
+  assert.equal(atividades[0].titulo, 'Seguro Frota');
+  assert.equal(atividades[0].valor, '- R$ 700,00');
+});
+
+test('salvamento offline é atômico e não confirma sucesso sem fila persistida', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_fin_atomic';
+  let notificacoes = 0;
+  const cancelarInscricao = assinarSincronizacaoFinanceira(() => {
+    notificacoes++;
+  });
+  db.falharInsercaoFila = true;
+
+  try {
+    await assert.rejects(
+      salvarTransacaoOffline(usuarioId, {
+        id: 'local_atomic_1',
+        tipo: 'saida',
+        descricao: 'Falha ao enfileirar',
+        valorParcela: 90,
+      }),
+      /Falha simulada ao enfileirar transação/
+    );
+    assert.equal((await listarTransacoesLocais(usuarioId)).length, 0);
+    assert.equal((await listarOperacoesPendentes(db, usuarioId)).length, 0);
+    assert.equal(db.tabelas.dadosLocais.size, 0);
+    assert.equal(notificacoes, 0);
+  } finally {
+    cancelarInscricao();
+  }
+});
+
+test('reconexão sincroniza entrada, saída e dívida sem duplicar o resumo ou as atividades', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_fin_reconnect';
+  const transacoes = [
+    { tipo: 'entrada', descricao: 'Frete offline', valorParcela: 1000 },
+    { tipo: 'saida', descricao: 'Combustível offline', valorParcela: 250 },
+    { tipo: 'divida', descricao: 'Seguro parcelado', valorParcela: 400, quantidadeParcelas: 4 },
+  ];
+  const salvas = [];
+  for (const dados of transacoes) {
+    salvas.push(await salvarTransacaoOffline(usuarioId, dados));
+  }
+
+  const fetchOriginal = globalThis.fetch;
+  const idsRemotos = new Map();
+  let envios = 0;
+  globalThis.fetch = async (entrada, opcoes = {}) => {
+    const url = new URL(String(entrada));
+    if (url.pathname === '/') return new Response('ok', { status: 200 });
+    if (url.pathname.endsWith('/financeiro/transacoes')) {
+      const payload = JSON.parse(opcoes.body);
+      envios++;
+      const idRemoto = `remote_${payload.idLocal}`;
+      idsRemotos.set(payload.idLocal, idRemoto);
+      const corpo = payload.tipo === 'divida'
+        ? { sucesso: true, financiamentoId: idRemoto }
+        : { sucesso: true, lancamento: { id: idRemoto } };
+      return new Response(JSON.stringify(corpo), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ sucesso: false, erro: 'Rota de teste não esperada.' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const resumoAntes = combinarResumoFinanceiro({
+      sucesso: true,
+      totalEntradas: 0,
+      totalSaidas: 0,
+      detalhes: { somaEntradas: 0, somaSaidas: 0, somaParcelasDivida: 0, dividasPendentes: 0, dividasPagas: 0 },
+    }, await listarTransacoesLocais(usuarioId));
+    assert.equal(resumoAntes.totalEntradas, 1000);
+    assert.equal(resumoAntes.totalSaidas, 1850);
+    assert.equal(combinarAtividadesRecentes([], await listarTransacoesLocais(usuarioId)).length, 3);
+
+    const resultado = await sincronizarOperacoes(usuarioId);
+    assert.equal(resultado.processadas, 3);
+    assert.equal(envios, 3);
+    assert.equal((await listarOperacoesPendentes(db, usuarioId)).length, 0);
+
+    const transacoesSincronizadas = await listarTransacoesLocais(usuarioId);
+    assert.ok(transacoesSincronizadas.every((item) => item.status_sync === 'SINCRONIZADO'));
+    assert.ok(transacoesSincronizadas.every((item) => item.id_remoto));
+
+    const resumoDepois = combinarResumoFinanceiro({
+      sucesso: true,
+      totalEntradas: 1000,
+      totalSaidas: 1850,
+      detalhes: { somaEntradas: 1000, somaSaidas: 250, somaParcelasDivida: 1600, dividasPendentes: 1600, dividasPagas: 0 },
+      itens: salvas.map((item) => ({ id: idsRemotos.get(item.id), idLocal: item.id })),
+    }, transacoesSincronizadas);
+    assert.equal(resumoDepois.totalEntradas, 1000);
+    assert.equal(resumoDepois.totalSaidas, 1850);
+
+    const atividadesDepois = combinarAtividadesRecentes(
+      salvas.map((item) => ({
+        id: idsRemotos.get(item.id),
+        idLocal: item.id,
+        titulo: item.descricao,
+        tipo: item.tipo,
+        valor: item.tipo === 'entrada' ? '+ R$ 1.000,00' : '- R$ 400,00',
+        data: '8 Dezembro',
+        saldoApos: 'Confirmada',
+      })),
+      transacoesSincronizadas
+    );
+    assert.equal(atividadesDepois.length, 3);
+    assert.deepEqual(new Set(atividadesDepois.map((item) => item.id)), new Set(salvas.map((item) => item.id)));
+
+    const novaTentativa = await sincronizarOperacoes(usuarioId);
+    assert.equal(novaTentativa.processadas, 0);
+    assert.equal(envios, 3);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('resposta sem ID remoto não remove nem confirma a transação pendente', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_fin_sem_ack';
+  const transacao = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'entrada',
+    descricao: 'Confirmação incompleta',
+    valorParcela: 100,
+  });
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = async (entrada) => {
+    const url = new URL(String(entrada));
+    if (url.pathname === '/') return new Response('ok', { status: 200 });
+    if (url.pathname.endsWith('/financeiro/transacoes')) {
+      return new Response(JSON.stringify({ sucesso: true }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  try {
+    const resultado = await sincronizarOperacoes(usuarioId);
+    const registroLocal = await obterTransacaoOffline(transacao.id);
+    const operacao = db.tabelas.syncQueue.get(`sync_${transacao.id}`);
+    assert.equal(resultado.processadas, 0);
+    assert.equal(operacao.status, 'FALHA');
+    assert.equal(registroLocal.status_sync, 'PENDENTE');
+    assert.equal(registroLocal.id_remoto, null);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('cadastro offline rejeita valores fora da faixa e comprovante ausente em valor alto', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_fin_limites';
+
+  for (const valorParcela of ['0', '-1', '12,345', '1000000']) {
+    await assert.rejects(
+      salvarTransacaoOffline(usuarioId, {
+        tipo: 'saida',
+        descricao: 'Valor inválido',
+        valorParcela,
+      }),
+      /valor entre R\$ 0,01 e R\$ 999\.999,99/
+    );
+  }
+
+  await assert.rejects(
+    salvarTransacaoOffline(usuarioId, {
+      tipo: 'entrada',
+      descricao: 'Valor alto sem documento',
+      valorParcela: 10000,
+    }),
+    /comprovante ou documento/
+  );
+  assert.equal((await listarOperacoesPendentes(db, usuarioId)).length, 0);
+
+  for (const valor of ['inválido', 0, 1.001]) {
+    await assert.rejects(
+      salvarTransacaoLocal(db, {
+        usuarioId,
+        tipo: 'SAIDA',
+        descricao: 'Valor inválido no repositório',
+        valor,
+      }),
+      /Valor de transação inválido/
+    );
+  }
+  assert.equal(db.tabelas.transacoes.size, 0);
 });
 
 test('cache de categorias e formas de pagamento: leitura offline e atualização', async () => {
@@ -770,27 +1058,76 @@ test('persistência de anexos offline vinculados à transação', async () => {
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_anexos';
-
-  const tx = await salvarTransacaoOffline(
-    usuarioId,
-    {
-      tipo: 'saida',
-      descricao: 'Manutenção Freios',
-      valorParcela: 600,
+  const arquivos = new Set();
+  definirFileSystem({
+    documentDirectory: 'file:///documentos/',
+    async getInfoAsync(uri) {
+      return uri.endsWith('/')
+        ? { exists: false }
+        : { exists: arquivos.has(uri), size: 128 };
     },
-    {
-      fotos: [{ uri: 'file:///foto_freio.jpg' }],
-      documentos: [{ uri: 'file:///nota_fiscal.pdf' }],
-      comprovantes: [{ uri: 'file:///recibo_pix.jpg' }],
-    }
-  );
+    async makeDirectoryAsync() {},
+    async copyAsync({ to }) {
+      arquivos.add(to);
+    },
+  });
 
-  assert.equal(tx.comprovantes.length, 3);
-  assert.equal(db.tabelas.comprovantes.size, 3);
+  try {
+    const tx = await salvarTransacaoOffline(
+      usuarioId,
+      {
+        tipo: 'saida',
+        descricao: 'Manutenção Freios',
+        valorParcela: 600,
+      },
+      {
+        fotos: [{ uri: 'file:///foto_freio.jpg' }],
+        documentos: [{ uri: 'file:///nota_fiscal.pdf' }],
+        comprovantes: [{ uri: 'file:///recibo_pix.jpg' }],
+      }
+    );
 
-  const anexosVinculados = await listarComprovantesPorLancamentoLocal(db, tx.id);
-  assert.equal(anexosVinculados.length, 3);
-  assert.ok(anexosVinculados.every((a) => a.id_lancamento_local === tx.id));
+    assert.equal(tx.comprovantes.length, 3);
+    assert.equal(db.tabelas.comprovantes.size, 3);
+
+    const anexosVinculados = await listarComprovantesPorLancamentoLocal(db, tx.id);
+    assert.equal(anexosVinculados.length, 3);
+    assert.ok(anexosVinculados.every((a) => a.id_lancamento_local === tx.id));
+    assert.ok(anexosVinculados.every((anexo) => anexo.tamanho_bytes === 128));
+  } finally {
+    definirFileSystem(null);
+  }
+});
+
+test('não enfileira transação se a persistência local do comprovante não for confirmada', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_comprovante_nao_persistido';
+  definirFileSystem({
+    documentDirectory: 'file:///documentos/',
+    async getInfoAsync() {
+      return { exists: false, size: 0 };
+    },
+    async makeDirectoryAsync() {},
+    async copyAsync() {},
+  });
+
+  try {
+    await assert.rejects(
+      salvarTransacaoOffline(usuarioId, {
+        tipo: 'saida',
+        descricao: 'Compra com comprovante',
+        valorParcela: 10000,
+      }, {
+        comprovantes: [{ uri: 'file:///documentos/recibo.jpg' }],
+      }),
+      /cópia do comprovante não foi confirmada/
+    );
+    assert.equal((await listarOperacoesPendentes(db, usuarioId)).length, 0);
+    assert.equal((await listarTransacoesLocais(usuarioId)).length, 0);
+  } finally {
+    definirFileSystem(null);
+  }
 });
 
 test('veículos offline: cadastro, listagem, cache e enfileiramento na sync_queue', async () => {
@@ -1066,7 +1403,7 @@ test('financeiro offline: integridade de entradas, saídas e dívidas com idempo
   const divida = await salvarTransacaoOffline(usuarioId, {
     tipo: 'divida',
     descricao: 'Financiamento Van',
-    valorParcela: 1200,
+    valorParcela: 800,
     quantidadeParcelas: 12,
     vencimentoPrimeira: '2026-12-15',
   });
@@ -1121,6 +1458,97 @@ test('sincronização resolve o id local da viagem antes de enviar o lançamento
     assert.equal(payloadRecebido.idViagem, 'viagem-remota-123');
     assert.equal((await listarOperacoesPendentes(db, usuarioId)).length, 0);
   } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('sincronização só conclui comprovante após associá-lo ao lançamento e notifica atividades', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_fin_sync_proof';
+  const arquivos = new Set();
+  definirFileSystem({
+    documentDirectory: 'file:///documentos/',
+    async getInfoAsync(uri) {
+      return uri.endsWith('/')
+        ? { exists: false }
+        : { exists: arquivos.has(uri), size: 256 };
+    },
+    async makeDirectoryAsync() {},
+    async copyAsync({ to }) {
+      arquivos.add(to);
+    },
+  });
+
+  const tx = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'saida',
+    descricao: 'Manutenção documental',
+    valorParcela: 15000,
+  }, {
+    documentos: [{ uri: 'file:///documentos/nota.pdf', name: 'nota.pdf', mimeType: 'application/pdf' }],
+  });
+  const comprovante = tx.comprovantes[0];
+  const fetchOriginal = globalThis.fetch;
+  const recebidos = [];
+  let uploads = 0;
+  let falharTransacao = true;
+  let notificacoes = 0;
+  const cancelarInscricao = assinarSincronizacaoFinanceira(() => {
+    notificacoes++;
+  });
+
+  globalThis.fetch = async (entrada, opcoes = {}) => {
+    const url = new URL(String(entrada));
+    if (url.pathname === '/') return new Response('ok', { status: 200 });
+    if (url.pathname.endsWith('/comprovantes/upload')) {
+      uploads++;
+      return new Response(JSON.stringify({ sucesso: true, caminho: `${usuarioId}/2026-01-01/nota.pdf` }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname.endsWith('/financeiro/transacoes')) {
+      recebidos.push(JSON.parse(opcoes.body));
+      if (falharTransacao) {
+        return new Response(JSON.stringify({ sucesso: false, erro: 'Network request failed' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'lancamento-sincronizado' } }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ sucesso: false, erro: 'Rota de teste não esperada.' }), {
+      status: 404,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const falhaRede = await sincronizarOperacoes(usuarioId);
+    const comprovantePendente = await obterComprovanteLocal(db, comprovante.id);
+    assert.equal(falhaRede.processadas, 0);
+    assert.equal((await listarOperacoesPendentes(db, usuarioId)).length, 1);
+    assert.equal(comprovantePendente.status, 'ENVIADO_PENDENTE');
+    assert.equal(comprovantePendente.uri_local, comprovante.uri);
+    assert.equal(uploads, 1);
+    assert.equal(notificacoes, 0);
+
+    falharTransacao = false;
+    const resultado = await sincronizarOperacoes(usuarioId);
+    const comprovanteAtualizado = await obterComprovanteLocal(db, comprovante.id);
+    assert.equal(resultado.processadas, 1);
+    assert.equal(recebidos.length, 2);
+    assert.deepEqual(recebidos[1].anexos.documentos, [`${usuarioId}/2026-01-01/nota.pdf`]);
+    assert.equal(uploads, 1);
+    assert.equal(comprovanteAtualizado.status, 'SINCRONIZADO');
+    assert.equal(comprovanteAtualizado.id_lancamento_remoto, 'lancamento-sincronizado');
+    assert.equal(notificacoes, 1);
+  } finally {
+    cancelarInscricao();
+    definirFileSystem(null);
     globalThis.fetch = fetchOriginal;
   }
 });

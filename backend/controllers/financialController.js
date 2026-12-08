@@ -7,6 +7,11 @@ import {
   isUuid
 } from '../validators/financialValidator.js';
 import { PERFIS } from '../middleware/auth.js';
+import {
+  exigeComprovanteFinanceiro,
+  totalDividaEmCentavos,
+  valorParaCentavos,
+} from '../../shared/financialRules.js';
 
 const PERFIS_VISUALIZACAO_GLOBAL = new Set([PERFIS.ADMIN, PERFIS.FINANCEIRO]);
 
@@ -32,6 +37,10 @@ const idParam = (req, res) => {
 async function createTransaction(req, res) {
   const { valid, errors, data } = validateTransaction(bodyOf(req));
   if (!valid) return invalid(res, errors);
+  const amountCentavos = valorParaCentavos(data.amount);
+  if (exigeComprovanteFinanceiro(amountCentavos) && !req.file) {
+    return invalid(res, ['receipt: comprovante obrigatório para lançamentos de R$ 10.000,00 ou mais.']);
+  }
   try {
     const transaction = await financialService.createTransaction(data, req.file, req.usuario);
     return res.status(201).json({ sucesso: true, mensagem: 'Lançamento cadastrado com sucesso.', dados: transaction });
@@ -69,8 +78,12 @@ async function payTransaction(req, res) {
 async function createFinancing(req, res) {
   const { valid, errors, data } = validateFinancing(bodyOf(req));
   if (!valid) return invalid(res, errors);
+  const totalCentavos = totalDividaEmCentavos(data.installmentAmount, data.installments);
+  if (exigeComprovanteFinanceiro(totalCentavos) && !req.file) {
+    return invalid(res, ['receipt: comprovante obrigatório para financiamentos de R$ 10.000,00 ou mais.']);
+  }
   try {
-    const financing = await financialService.createFinancing(data, req.usuario);
+    const financing = await financialService.createFinancing(data, req.usuario, req.file);
     return res.status(201).json({ sucesso: true, mensagem: 'Financiamento e parcelas cadastrados com sucesso.', dados: financing });
   } catch (error) {
     return fail(res, error);

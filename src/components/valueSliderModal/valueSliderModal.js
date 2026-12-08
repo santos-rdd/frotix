@@ -8,12 +8,14 @@ import {
   TouchableWithoutFeedback,
   StyleSheet,
   Keyboard,
-  PanResponder
+  PanResponder,
+  Alert,
 } from 'react-native';
 import { Feather, Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import PaymentCardsCarousel from '../paymentCardsCarousel/paymentCardsCarousel.js';
 import { descreverForma } from '../../constants/formasPagamento.js';
+import { VALOR_MAXIMO_CENTAVOS, valorParaCentavos } from '../../../shared/financialRules.js';
 
 
 const TEXTOS = {
@@ -42,18 +44,20 @@ export default function ValueSliderModal({
   const cardHeightAnim = useRef(new Animated.Value(340)).current;
 
   const [modalStep, setModalStep] = useState('slider');
+  const [transicionando, setTransicionando] = useState(false);
 
   const [indiceForma, setIndiceForma] = useState(0);
   const opcoesCarrossel = [...formasPagamento, OPCAO_OUTROS];
   const textos = TEXTOS[actionType] || TEXTOS.entrada;
 
-  const MAX_VALUE = 999.99;
   const barWidthRef = useRef(0);
   const barXRef = useRef(0);
   const barContainerRef = useRef(null);
 
-  const numericValue = parseFloat(String(amountValue || '0').replace(',', '.')) || 0;
-  const currentProgress = Math.min(Math.max(numericValue / MAX_VALUE, 0), 1);
+  const centavos = valorParaCentavos(amountValue);
+  const currentProgress = centavos === null
+    ? 0
+    : Math.log1p(centavos) / Math.log1p(VALOR_MAXIMO_CENTAVOS);
 
   const updateValueFromPosition = (x) => {
     if (barWidthRef.current <= 0) return;
@@ -64,9 +68,11 @@ export default function ValueSliderModal({
     if (progress < 0) progress = 0;
     if (progress > 1) progress = 1;
 
-    let calculatedValue = progress * MAX_VALUE;
-    
-    setAmountValue(calculatedValue.toFixed(2).replace('.', ','));
+    const calculatedCents = Math.max(
+      1,
+      Math.round(Math.expm1(progress * Math.log1p(VALOR_MAXIMO_CENTAVOS)))
+    );
+    setAmountValue((calculatedCents / 100).toFixed(2).replace('.', ','));
   };
 
   const panResponder = useRef(
@@ -86,20 +92,42 @@ export default function ValueSliderModal({
     if (!visible) {
       setModalStep('slider');
       setIndiceForma(0);
+      setTransicionando(false);
     }
   }, [visible]);
 
   useEffect(() => {
+    if (transicionando) return undefined;
     Animated.timing(cardHeightAnim, {
       toValue: isEditingAmount ? 640 : (modalStep === 'justification' ? 300 : 360), 
       duration: 250,
       useNativeDriver: false, 
     }).start();
-  }, [isEditingAmount, modalStep]);
+  }, [isEditingAmount, modalStep, transicionando]);
 
   const handleForwardPress = () => {
     if (modalStep === 'slider') {
-      setModalStep('justification');
+      if (valorParaCentavos(amountValue) === null) {
+        Alert.alert(
+          'Valor inválido',
+          'Informe um valor entre R$ 0,01 e R$ 999.999,99, com no máximo duas casas decimais.'
+        );
+        return;
+      }
+
+      Keyboard.dismiss();
+      setIsEditingAmount(false);
+      setTransicionando(true);
+      cardHeightAnim.stopAnimation();
+      Animated.timing(cardHeightAnim, {
+        toValue: 300,
+        duration: 250,
+        useNativeDriver: false,
+      }).start(({ finished }) => {
+        if (!finished) return;
+        setModalStep('justification');
+        setTransicionando(false);
+      });
     } else {
       onNext();
     }
@@ -207,7 +235,7 @@ export default function ValueSliderModal({
 
                 <Text style={styles.sliderInstruction}>Deslize para selecionar a quantidade</Text>
 
-                <TouchableOpacity style={styles.forwardButton} onPress={handleForwardPress}>
+                <TouchableOpacity style={styles.forwardButton} onPress={handleForwardPress} disabled={transicionando}>
                   <Feather name="arrow-right" size={20} color="#FFF" />
                 </TouchableOpacity>
               </>
@@ -218,6 +246,7 @@ export default function ValueSliderModal({
                 <TouchableOpacity 
                   style={styles.actionButtonCustom}
                   onPress={handleProceed}
+                  disabled={transicionando}
                 >
                   <Ionicons name="add-circle-outline" size={20} color="#FFF" style={{ marginRight: 8 }} />
                   <Text style={styles.actionButtonCustomText}>Prosseguir</Text>

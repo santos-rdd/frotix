@@ -9,16 +9,16 @@ async function obterFileSystem() {
   try {
     const mod = await import('expo-file-system/legacy');
     return mod.default || mod;
-  } catch {
-    return null;
+  } catch (error) {
+    throw new Error(`O módulo de armazenamento de arquivos não está disponível: ${error.message}`);
   }
 }
 
-const DIRETORIO_PADRAO = 'frotix_comprovantes/';
-
 export async function garantirDiretorioComprovantes() {
   const fs = await obterFileSystem();
-  if (!fs) return DIRETORIO_PADRAO;
+  if (!fs?.documentDirectory || !fs.makeDirectoryAsync || !fs.getInfoAsync) {
+    throw new Error('O armazenamento local de comprovantes não está disponível.');
+  }
   const dir = `${fs.documentDirectory}frotix_comprovantes/`;
   const info = await fs.getInfoAsync(dir);
   if (!info.exists) {
@@ -52,31 +52,33 @@ export async function preservarArquivoComprovante(uriOrigem, nomeOriginal = null
   const uriDestino = `${dir}${nomeArquivo}`;
 
   const fs = await obterFileSystem();
-  if (fs?.copyAsync) {
-    await fs.copyAsync({
-      from: uriOrigem,
-      to: uriDestino,
-    });
+  if (!fs?.copyAsync || !fs?.getInfoAsync) {
+    throw new Error('Não foi possível persistir o comprovante no dispositivo.');
   }
 
-  const infoFinal = fs?.getInfoAsync ? await fs.getInfoAsync(uriDestino) : {};
+  await fs.copyAsync({
+    from: uriOrigem,
+    to: uriDestino,
+  });
+  const infoFinal = await fs.getInfoAsync(uriDestino);
+  if (!infoFinal?.exists || !Number.isFinite(infoFinal.size) || infoFinal.size <= 0) {
+    throw new Error('A cópia do comprovante não foi confirmada no dispositivo.');
+  }
 
   return {
     uriLocal: uriDestino,
     nomeArquivo,
     mimeType,
-    tamanhoBytes: infoFinal.size || null,
+    tamanhoBytes: infoFinal.size,
   };
 }
 
 export async function removerArquivoComprovante(uriLocal) {
   if (!uriLocal) return;
-  try {
-    const fs = await obterFileSystem();
-    if (!fs?.getInfoAsync) return;
-    const info = await fs.getInfoAsync(uriLocal);
-    if (info.exists && fs.deleteAsync) {
-      await fs.deleteAsync(uriLocal, { idempotent: true });
-    }
-  } catch {}
+  const fs = await obterFileSystem();
+  if (!fs?.getInfoAsync || !fs?.deleteAsync) {
+    throw new Error('O armazenamento local de comprovantes não está disponível.');
+  }
+  const info = await fs.getInfoAsync(uriLocal);
+  if (info.exists) await fs.deleteAsync(uriLocal, { idempotent: true });
 }

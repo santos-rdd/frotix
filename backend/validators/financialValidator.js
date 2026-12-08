@@ -1,10 +1,18 @@
+import {
+  MAXIMO_PARCELAS_FINANCEIRAS,
+  VALOR_MAXIMO_CENTAVOS,
+  parcelasParaNumero,
+  totalDividaEmCentavos,
+  valorParaCentavos,
+} from '../../shared/financialRules.js';
+
 const TYPE_ALIASES = { INCOME: 'INCOME', ENTRADA: 'INCOME', EXPENSE: 'EXPENSE', SAIDA: 'EXPENSE' };
 const STATUS_ALIASES = { PENDING: 'PENDING', PENDENTE: 'PENDING', PAID: 'PAID', PAGO: 'PAID' };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_TEXT = 255;
-const MAX_AMOUNT = 1_000_000_000;
-const MAX_INSTALLMENTS = 360;
+const MAX_AMOUNT = VALOR_MAXIMO_CENTAVOS / 100;
+const MAX_INSTALLMENTS = MAXIMO_PARCELAS_FINANCEIRAS;
 const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 200;
 
@@ -17,17 +25,9 @@ const isBlank = (value) => value === undefined || value === null || String(value
 export const isUuid = (value) => typeof value === 'string' && UUID_RE.test(value);
 
 const parseMoney = (value) => {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value !== 'string') return null;
-  let s = value.replace(/[^\d.,-]/g, '');
-  if (!s) return null;
-  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');
-  else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
+  const centavos = valorParaCentavos(value);
+  return centavos === null ? null : centavos / 100;
 };
-
-const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 
 export const isValidDate = (value) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(value))) return false;
@@ -80,7 +80,7 @@ const checkAmount = (errors, field, value, { required = true } = {}) => {
     errors.push(`${field}: informe um valor maior que zero.`);
     return null;
   }
-  return round2(n);
+  return n;
 };
 
 const result = (errors, data) => ({ valid: errors.length === 0, errors, data });
@@ -125,9 +125,16 @@ export function validateFinancing(body = {}) {
   const description = checkText(errors, 'description', body.description, { required: true });
   const installmentAmount = checkAmount(errors, 'installmentAmount', body.installmentAmount);
 
-  const installments = Number(body.installments);
-  if (!Number.isInteger(installments) || installments < 2 || installments > MAX_INSTALLMENTS) {
+  const installments = parcelasParaNumero(body.installments);
+  if (installments === null) {
     errors.push(`installments: informe um número inteiro de 2 a ${MAX_INSTALLMENTS}.`);
+  }
+  if (
+    installmentAmount !== null &&
+    Number.isInteger(installments) &&
+    totalDividaEmCentavos(installmentAmount, installments) === null
+  ) {
+    errors.push('installmentAmount: o total do financiamento não pode ultrapassar R$ 999.999,99.');
   }
 
   const firstDueDate = checkDate(errors, 'firstDueDate', body.firstDueDate, todayISO());
@@ -135,7 +142,7 @@ export function validateFinancing(body = {}) {
   const earlyPayoffAmount = checkAmount(errors, 'earlyPayoffAmount', body.earlyPayoffAmount, { required: false });
   if (
     earlyPayoffAmount !== null && installmentAmount !== null && Number.isInteger(installments) &&
-    earlyPayoffAmount > round2(installmentAmount * installments)
+    earlyPayoffAmount > (totalDividaEmCentavos(installmentAmount, installments) || 0) / 100
   ) {
     errors.push('earlyPayoffAmount: não pode ser maior que o valor total do financiamento.');
   }

@@ -1,13 +1,12 @@
 import supabase from '../database/db.js';
 import { PERFIS } from '../middleware/auth.js';
 import { viagensConcluidasNoPeriodo, somarKm, custoPorKm, arredondar, dataDoLancamento } from '../utils/calculos.js';
-
-const parseValor = (val) => {
-  if (typeof val === 'string') {
-    return parseFloat(val.replace(',', '.')) || 0;
-  }
-  return Number(val) || 0;
-};
+import {
+  exigeComprovanteFinanceiro,
+  parcelasParaNumero,
+  totalDividaEmCentavos,
+  valorParaCentavos,
+} from '../../shared/financialRules.js';
 
 const MESES = [
   'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
@@ -52,12 +51,58 @@ const listarAtividadesRecentes = async (req, res) => {
     const { data, error } = await consulta;
     if (error) throw error;
 
-    const lancamentos = (data || []).filter((item) => {
+    const lancamentosValidos = (data || []).filter((item) => {
       const tipo = (item.tipo || '').toUpperCase().trim();
       const status = (item.status || '').toUpperCase().trim();
-      if (tipo === 'DIVIDA') return status === 'PAGO';
+      if (tipo === 'DIVIDA') return status === 'PAGO' || status === 'PENDENTE';
       return tipo === 'ENTRADA' || tipo === 'SAIDA';
     });
+
+    const dividas = lancamentosValidos.filter(
+      (item) => (item.tipo || '').toUpperCase().trim() === 'DIVIDA'
+    );
+    const idsFinanciamento = [...new Set(dividas.map((item) => item.id_financiamento).filter(Boolean))];
+    let financiamentos = [];
+    if (idsFinanciamento.length) {
+      const { data: dadosFinanciamentos, error: erroFinanciamentos } = await supabase
+        .from('financiamentos')
+        .select('*')
+        .in('id', idsFinanciamento);
+      if (erroFinanciamentos) throw erroFinanciamentos;
+      financiamentos = dadosFinanciamentos || [];
+    }
+
+    const financiamentoPorId = new Map(financiamentos.map((item) => [item.id, item]));
+    const parcelasPorFinanciamento = new Map();
+    const lancamentos = lancamentosValidos.filter(
+      (item) => (item.tipo || '').toUpperCase().trim() !== 'DIVIDA'
+    );
+    for (const parcela of dividas) {
+      const chave = parcela.id_financiamento || parcela.id;
+      const grupo = parcelasPorFinanciamento.get(chave) || [];
+      grupo.push(parcela);
+      parcelasPorFinanciamento.set(chave, grupo);
+    }
+    for (const [idFinanciamento, parcelas] of parcelasPorFinanciamento) {
+      const parcela = [...parcelas].sort(
+        (a, b) => Number(a.numero_parcela || 0) - Number(b.numero_parcela || 0)
+      )[0];
+      const financiamento = financiamentoPorId.get(idFinanciamento);
+      const status = parcelas.some((item) => (item.status || '').toUpperCase().trim() === 'PENDENTE')
+        ? 'PENDENTE'
+        : 'PAGO';
+      lancamentos.push({
+        id: financiamento?.id || parcela.id,
+        id_local: financiamento?.id_local || null,
+        id_categoria: financiamento?.id_categoria || parcela.id_categoria,
+        descricao: financiamento?.descricao || String(parcela.descricao || '').replace(/\s+Parcela\s+\d+\/\d+$/i, ''),
+        valor: financiamento?.valor_parcela ?? parcela.valor,
+        tipo: 'DIVIDA',
+        status,
+        data_lancamento: financiamento?.data_primeiro_vencimento || parcela.data_vencimento || parcela.data_lancamento,
+        created_at: financiamento?.created_at || parcela.created_at,
+      });
+    }
 
     const chave = (i) => `${i.data_lancamento || ''}|${i.created_at || ''}|${i.id}`;
     lancamentos.sort((a, b) => chave(a).localeCompare(chave(b)));
@@ -82,11 +127,16 @@ const listarAtividadesRecentes = async (req, res) => {
 
       return {
         id: item.id,
-        titulo: nomesCategoria[item.id_categoria] || 'Outro',
+        idLocal: item.id_local || null,
+        titulo: item.descricao || nomesCategoria[item.id_categoria] || 'Outro',
         tipo: tipo.toLowerCase(),
         data: formatarData(item.data_lancamento),
+        dataISO: item.data_lancamento || null,
+        createdAt: item.created_at || null,
         valor: `${ehEntrada ? '+' : '-'} ${formatarMoeda(valor)}`,
-        saldoApos: `${saldo < 0 ? '- ' : ''}${formatarMoeda(saldo)}`
+        saldoApos: tipo === 'DIVIDA' && (item.status || '').toUpperCase() === 'PENDENTE'
+          ? 'Dívida pendente'
+          : `${saldo < 0 ? '- ' : ''}${formatarMoeda(saldo)}`
       };
     });
 
@@ -129,6 +179,79 @@ const anexoValido = (valor) =>
 
 const primeiroAnexo = (lista) => (Array.isArray(lista) ? lista.find(anexoValido) : null) || null;
 
+async function validarAnexosRemotos(anexos, usuarioId) {
+  const resultado = { fotos: [], documentos: [], comprovantes: [] };
+  for (const tipo of Object.keys(resultado)) {
+    const lista = anexos?.[tipo];
+    if (lista === undefined) continue;
+    if (!Array.isArray(lista)) return null;
+
+    for (const caminho of lista) {
+      if (!anexoValido(caminho)) return null;
+      const partes = caminho.split('/');
+      const nome = partes.pop();
+      const pasta = partes.join('/');
+      if (
+        partes.length < 2 ||
+        partes[0] !== String(usuarioId) ||
+        partes.some((parte) => !parte || parte === '.' || parte === '..') ||
+        !nome ||
+        nome === '.' ||
+        nome === '..'
+      ) {
+        return null;
+      }
+
+      const { data, error } = await supabase.storage
+        .from('comprovantes')
+        .list(pasta, { search: nome, limit: 100 });
+      if (error) throw error;
+      if (!data?.some((arquivo) => arquivo.name === nome)) return null;
+      resultado[tipo].push(caminho);
+    }
+  }
+  return resultado;
+}
+
+async function vincularComprovantesDivida(financiamentoId, usuarioId, caminhos) {
+  const comprovante = primeiroAnexo(caminhos.comprovantes)
+    || primeiroAnexo(caminhos.documentos)
+    || primeiroAnexo(caminhos.fotos);
+  if (!comprovante) return;
+  const { data, error } = await supabase
+    .from('lancamentos_financeiros')
+    .update({ comprovante_url: comprovante })
+    .eq('id_financiamento', financiamentoId)
+    .eq('id_usuario', usuarioId)
+    .select('id');
+  if (error) throw error;
+  if (!data?.length) throw new Error('Não foi possível vincular o comprovante às parcelas.');
+}
+
+async function complementarAnexosLancamentoExistente(lancamento, usuarioId, anexos) {
+  const atualizacao = {};
+  if (!lancamento.comprovante_url) {
+    atualizacao.comprovante_url = primeiroAnexo(anexos.comprovantes);
+  }
+  if (!lancamento.foto_url) atualizacao.foto_url = primeiroAnexo(anexos.fotos);
+  if (!lancamento.documento_url) atualizacao.documento_url = primeiroAnexo(anexos.documentos);
+  for (const chave of Object.keys(atualizacao)) {
+    if (!atualizacao[chave]) delete atualizacao[chave];
+  }
+  if (!Object.keys(atualizacao).length) return lancamento;
+
+  const { data, error } = await supabase
+    .from('lancamentos_financeiros')
+    .update(atualizacao)
+    .eq('id', lancamento.id)
+    .eq('id_usuario', usuarioId)
+    .select('*')
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) throw new Error('Não foi possível confirmar a associação dos anexos ao lançamento.');
+  return data;
+}
+
 const cadastrarTransacao = async (req, res) => {
   try {
     const {
@@ -163,12 +286,30 @@ const cadastrarTransacao = async (req, res) => {
       return res.status(400).json({ sucesso: false, mensagem: 'Informe a descrição.' });
     }
 
-    const valorParcelaNum = parseValor(valorParcela);
-    if (!(valorParcelaNum > 0)) {
-      return res.status(400).json({ sucesso: false, mensagem: 'Informe um valor maior que zero.' });
+    const valorParcelaCentavos = valorParaCentavos(valorParcela);
+    const valorParcelaNum = valorParcelaCentavos === null ? null : valorParcelaCentavos / 100;
+    if (valorParcelaCentavos === null) {
+      return res.status(400).json({
+        sucesso: false,
+        mensagem: 'Informe um valor entre R$ 0,01 e R$ 999.999,99, com no máximo duas casas decimais.',
+      });
     }
 
     const usuarioId = req.usuario.id;
+    const anexosValidados = await validarAnexosRemotos(anexos, usuarioId);
+    if (!anexosValidados) {
+      return res.status(400).json({ sucesso: false, mensagem: 'Um ou mais anexos não existem no armazenamento autorizado.' });
+    }
+    if (
+      tipoTransacao !== 'DIVIDA' &&
+      exigeComprovanteFinanceiro(valorParcelaCentavos) &&
+      !Object.values(anexosValidados).some((lista) => lista.length > 0)
+    ) {
+      return res.status(400).json({
+        sucesso: false,
+        mensagem: 'Anexe um comprovante ou documento para lançamentos de R$ 10.000,00 ou mais.',
+      });
+    }
 
     if (idViagem) {
       const { data: viagem, error: erroViagem } = await supabase
@@ -188,35 +329,66 @@ const cadastrarTransacao = async (req, res) => {
     const dataAtual = new Date().toISOString().split('T')[0];
 
     if (tipoTransacao === 'DIVIDA') {
-      const qtd = parseInt(quantidadeParcelas, 10);
-      if (!(qtd >= 2)) {
+      const qtd = parcelasParaNumero(quantidadeParcelas);
+      if (qtd === null) {
         return res.status(400).json({
           sucesso: false,
-          mensagem: 'Uma dívida precisa ter pelo menos 2 parcelas. Para pagamento único, registre uma saída.'
+          mensagem: 'Uma dívida precisa ter de 2 a 360 parcelas. Para pagamento único, registre uma saída.'
+        });
+      }
+      const centavosTotal = totalDividaEmCentavos(valorParcelaNum, qtd);
+      if (centavosTotal === null) {
+        return res.status(400).json({
+          sucesso: false,
+          mensagem: 'O total da dívida não pode ultrapassar R$ 999.999,99.',
+        });
+      }
+      if (
+        exigeComprovanteFinanceiro(centavosTotal) &&
+        !Object.values(anexosValidados).some((lista) => lista.length > 0)
+      ) {
+        return res.status(400).json({
+          sucesso: false,
+          mensagem: 'Anexe um comprovante ou documento para lançamentos de R$ 10.000,00 ou mais.',
         });
       }
 
       if (idLocal) {
-        try {
-          const { data: existente } = await supabase
-            .from('financiamentos')
-            .select('id')
-            .eq('id_usuario', usuarioId)
-            .eq('id_local', String(idLocal))
-            .maybeSingle();
+        const { data: existente, error: erroBuscaFinanciamento } = await supabase
+          .from('financiamentos')
+          .select('id')
+          .eq('id_usuario', usuarioId)
+          .eq('id_local', String(idLocal))
+          .maybeSingle();
+        if (erroBuscaFinanciamento) throw erroBuscaFinanciamento;
 
-          if (existente) {
-            return res.status(200).json({
-              sucesso: true,
-              mensagem: 'Dívida e parcelas já cadastradas anteriormente.',
-              financiamentoId: existente.id,
-              jaExistente: true
-            });
-          }
-        } catch {}
+        if (existente) {
+          await vincularComprovantesDivida(existente.id, usuarioId, anexosValidados);
+          return res.status(200).json({
+            sucesso: true,
+            mensagem: 'Dívida e parcelas já cadastradas anteriormente.',
+            financiamentoId: existente.id,
+            jaExistente: true
+          });
+        }
       }
 
-      const valorQuitacaoNum = parseValor(valorQuitacaoAntecipada);
+      const temQuitacao = valorQuitacaoAntecipada !== undefined &&
+        valorQuitacaoAntecipada !== null &&
+        String(valorQuitacaoAntecipada).trim() !== '';
+      const valorQuitacaoCentavos = temQuitacao
+        ? valorParaCentavos(valorQuitacaoAntecipada)
+        : null;
+      if (
+        temQuitacao &&
+        (valorQuitacaoCentavos === null || valorQuitacaoCentavos > centavosTotal)
+      ) {
+        return res.status(400).json({
+          sucesso: false,
+          mensagem: 'Informe uma quitação entre R$ 0,01 e o valor total da dívida.',
+        });
+      }
+      const valorQuitacaoNum = valorQuitacaoCentavos === null ? null : valorQuitacaoCentavos / 100;
       const primeiraDataValida = vencimentoPrimeira || data || dataAtual;
 
 
@@ -225,11 +397,11 @@ const cadastrarTransacao = async (req, res) => {
           const { data: rpcResp, error: erroRpc } = await supabase.rpc('cadastrar_financiamento_com_parcelas', {
             p_id_usuario: usuarioId,
             p_descricao: descricao,
-            p_valor_total: Number((valorParcelaNum * qtd).toFixed(2)),
+            p_valor_total: centavosTotal / 100,
             p_valor_parcela: valorParcelaNum,
             p_quantidade_parcelas: qtd,
             p_data_primeiro_vencimento: primeiraDataValida,
-            p_valor_quitacao_antecipada: valorQuitacaoAntecipada ? valorQuitacaoNum : null,
+            p_valor_quitacao_antecipada: valorQuitacaoNum,
             p_credor: credor || null,
             p_id_categoria: categoriaId || null,
             p_id_forma_pagamento: formaPagamentoId || null,
@@ -239,6 +411,7 @@ const cadastrarTransacao = async (req, res) => {
           });
 
           if (!erroRpc && rpcResp) {
+            await vincularComprovantesDivida(rpcResp.financiamentoId, usuarioId, anexosValidados);
             const statusHttp = rpcResp.jaExistente ? 200 : 201;
             return res.status(statusHttp).json({
               sucesso: true,
@@ -265,11 +438,11 @@ const cadastrarTransacao = async (req, res) => {
 
       const payloadFinanciamento = {
         descricao,
-        valor_total: Number((valorParcelaNum * qtd).toFixed(2)),
+        valor_total: centavosTotal / 100,
         valor_parcela: valorParcelaNum,
         quantidade_parcelas: qtd,
         data_primeiro_vencimento: primeiraDataValida,
-        valor_quitacao_antecipada: valorQuitacaoAntecipada ? valorQuitacaoNum : null,
+        valor_quitacao_antecipada: valorQuitacaoNum,
         credor: credor || null,
         id_usuario: usuarioId,
         id_categoria: categoriaId,
@@ -284,12 +457,13 @@ const cadastrarTransacao = async (req, res) => {
         .single();
 
       if (erroFinanciamento && idLocal && erroFinanciamento.code === '23505') {
-        const { data: existente } = await supabase
+        const { data: existente, error: erroBuscaFinanciamento } = await supabase
           .from('financiamentos')
           .select('id')
           .eq('id_usuario', usuarioId)
           .eq('id_local', String(idLocal))
           .maybeSingle();
+        if (erroBuscaFinanciamento) throw erroBuscaFinanciamento;
 
         if (existente) {
           return res.status(200).json({
@@ -299,13 +473,6 @@ const cadastrarTransacao = async (req, res) => {
             jaExistente: true
           });
         }
-      }
-
-      if (erroFinanciamento && erroFinanciamento.code === '42703' && idLocal) {
-        delete payloadFinanciamento.id_local;
-        const retry = await supabase.from('financiamentos').insert([payloadFinanciamento]).select().single();
-        financiamentoCriado = retry.data;
-        erroFinanciamento = retry.error;
       }
 
       if (erroFinanciamento) throw erroFinanciamento;
@@ -327,6 +494,7 @@ const cadastrarTransacao = async (req, res) => {
           data_vencimento: dataBase.toISOString().split('T')[0],
           status: 'PENDENTE',
           id_financiamento: financiamentoId,
+          comprovante_url: primeiroAnexo(anexosValidados.comprovantes) || primeiroAnexo(anexosValidados.documentos) || primeiroAnexo(anexosValidados.fotos),
           numero_parcela: i,
           total_parcelas: qtd
         });
@@ -353,23 +521,27 @@ const cadastrarTransacao = async (req, res) => {
     const status = estadoOuStatus ? String(estadoOuStatus).toUpperCase() : 'PAGO';
 
     if (idLocal) {
-      try {
-        const { data: existente } = await supabase
-          .from('lancamentos_financeiros')
-          .select('*')
-          .eq('id_usuario', usuarioId)
-          .eq('id_local', String(idLocal))
-          .maybeSingle();
+      const { data: existente, error: erroBuscaLancamento } = await supabase
+        .from('lancamentos_financeiros')
+        .select('*')
+        .eq('id_usuario', usuarioId)
+        .eq('id_local', String(idLocal))
+        .maybeSingle();
+      if (erroBuscaLancamento) throw erroBuscaLancamento;
 
-        if (existente) {
-          return res.status(200).json({
-            sucesso: true,
-            mensagem: `${tipoTransacao === 'ENTRADA' ? 'Entrada' : 'Saída'} já cadastrada anteriormente.`,
-            lancamento: existente,
-            jaExistente: true
-          });
-        }
-      } catch {}
+      if (existente) {
+        const lancamentoExistente = await complementarAnexosLancamentoExistente(
+          existente,
+          usuarioId,
+          anexosValidados
+        );
+        return res.status(200).json({
+          sucesso: true,
+          mensagem: `${tipoTransacao === 'ENTRADA' ? 'Entrada' : 'Saída'} já cadastrada anteriormente.`,
+          lancamento: lancamentoExistente,
+          jaExistente: true
+        });
+      }
     }
 
     const payloadLancamento = {
@@ -384,9 +556,9 @@ const cadastrarTransacao = async (req, res) => {
       data_vencimento: data || dataAtual,
       data_pagamento: status === 'PAGO' ? (data || dataAtual) : null,
       status,
-      comprovante_url: primeiroAnexo(anexos?.comprovantes),
-      foto_url: primeiroAnexo(anexos?.fotos),
-      documento_url: primeiroAnexo(anexos?.documentos),
+      comprovante_url: primeiroAnexo(anexosValidados.comprovantes),
+      foto_url: primeiroAnexo(anexosValidados.fotos),
+      documento_url: primeiroAnexo(anexosValidados.documentos),
       ...(idLocal ? { id_local: String(idLocal) } : {})
     };
 
@@ -397,28 +569,27 @@ const cadastrarTransacao = async (req, res) => {
       .single();
 
     if (erroLancamento && idLocal && erroLancamento.code === '23505') {
-      const { data: existente } = await supabase
+      const { data: existente, error: erroBuscaLancamento } = await supabase
         .from('lancamentos_financeiros')
         .select('*')
         .eq('id_usuario', usuarioId)
         .eq('id_local', String(idLocal))
         .maybeSingle();
+      if (erroBuscaLancamento) throw erroBuscaLancamento;
 
       if (existente) {
+        const lancamentoExistente = await complementarAnexosLancamentoExistente(
+          existente,
+          usuarioId,
+          anexosValidados
+        );
         return res.status(200).json({
           sucesso: true,
           mensagem: `${tipoTransacao === 'ENTRADA' ? 'Entrada' : 'Saída'} já cadastrada anteriormente.`,
-          lancamento: existente,
+          lancamento: lancamentoExistente,
           jaExistente: true
         });
       }
-    }
-
-    if (erroLancamento && erroLancamento.code === '42703' && idLocal) {
-      delete payloadLancamento.id_local;
-      const retry = await supabase.from('lancamentos_financeiros').insert([payloadLancamento]).select().single();
-      lancamentoCriado = retry.data;
-      erroLancamento = retry.error;
     }
 
     if (erroLancamento) throw erroLancamento;
@@ -501,6 +672,7 @@ const obterResumoGeral = async (req, res) => {
         somaTotalEntradas += valor;
         itensDetalhados.push({
           id: item.id,
+          idLocal: item.id_local || null,
           descricao: item.descricao,
           tipo: 'ENTRADA',
           valor,
@@ -511,6 +683,7 @@ const obterResumoGeral = async (req, res) => {
         somaTotalSaidas += valor;
         itensDetalhados.push({
           id: item.id,
+          idLocal: item.id_local || null,
           descricao: item.descricao,
           tipo: 'SAIDA',
           valor,
@@ -525,6 +698,7 @@ const obterResumoGeral = async (req, res) => {
           dividasPendentes += valorParcela;
           itensDetalhados.push({
             id: item.id,
+            idLocal: item.id_local || null,
             descricao: item.descricao,
             tipo: 'DIVIDA',
             status: 'PENDENTE',

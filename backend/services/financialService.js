@@ -240,10 +240,11 @@ async function fetchFinancing(financingId, usuario = null) {
   return data;
 }
 
-async function createFinancing(data, usuario) {
+async function createFinancing(data, usuario, file = null) {
   await assertCategory(data.categoryId, 'SAIDA');
   await assertPaymentMethod(data.paymentMethodId);
 
+  const receipt = file ? await uploadReceipt(file, usuario.id) : null;
   const { data: financingId, error } = await supabase.rpc('cadastrar_financiamento_com_parcelas', {
     p_descricao: data.description,
     p_valor_parcela: data.installmentAmount,
@@ -254,7 +255,23 @@ async function createFinancing(data, usuario) {
     p_id_forma_pagamento: data.paymentMethodId,
     p_id_usuario: usuario.id
   });
-  if (error) raiseDbError(error, 'Erro ao cadastrar o financiamento.');
+  if (error) {
+    if (receipt) await removeReceipt(receipt.path);
+    raiseDbError(error, 'Erro ao cadastrar o financiamento.');
+  }
+
+  if (receipt) {
+    const { data: parcelasAtualizadas, error: receiptError } = await supabase
+      .from(TABLE)
+      .update({ comprovante_url: receipt.path })
+      .eq('id_financiamento', financingId)
+      .eq('id_usuario', usuario.id)
+      .select('id');
+    if (receiptError) raiseDbError(receiptError, 'Erro ao vincular o comprovante ao financiamento.');
+    if (!parcelasAtualizadas?.length) {
+      throw new AppError(500, 'Não foi possível confirmar a associação do comprovante ao financiamento.');
+    }
+  }
 
   if (data.creditor) {
     const { error: creditorError } = await supabase

@@ -379,6 +379,20 @@ export function criarFakeSupabase(tabelasIniciais = {}) {
     from(bucket) {
       return {
         async upload(caminho, buffer) { arquivos[`${bucket}/${caminho}`] = buffer; return { data: { path: caminho }, error: null }; },
+        async list(pasta, opcoes = {}) {
+          const prefixo = `${bucket}/${pasta}/`;
+          const busca = opcoes.search || '';
+          return {
+            data: Object.keys(arquivos)
+              .filter((caminho) => caminho.startsWith(prefixo))
+              .map((caminho) => ({ name: caminho.slice(prefixo.length) }))
+              .filter((arquivo) => arquivo.name.includes(busca)),
+            error: null,
+          };
+        },
+        getPublicUrl(caminho) {
+          return { data: { publicUrl: `https://publico/${bucket}/${caminho}` } };
+        },
         async createSignedUrl(caminho) { return { data: { signedUrl: `https://assinado/${bucket}/${caminho}` }, error: null }; },
       };
     },

@@ -32,7 +32,7 @@ router.post('/transactions', receiptUpload, financialController.createTransactio
 router.get('/transactions', financialController.listTransactions);
 router.patch('/transactions/:id/pay', financialController.payTransaction);
 
-router.post('/financings', financialController.createFinancing);
+router.post('/financings', receiptUpload, financialController.createFinancing);
 router.get('/financings/:id', financialController.getFinancing);
 
 router.get('/projection', acessoProjecaoGlobal, financialController.getCashProjection);

@@ -33,6 +33,7 @@ import {
   sincronizarPosicoesGpsDaViagem,
   sincronizarPosicoesGpsPendentes,
 } from './rastreamentoGpsService.js';
+import { notificarSincronizacaoFinanceira } from './financialSyncEvents.js';
 
 let sincronizacaoEmAndamento = false;
 let instanciaNetInfo = null;
@@ -190,6 +191,23 @@ export async function sincronizarOperacoes(usuarioId) {
           }
 
           if (compLocal.caminho_remoto) {
+            if (compLocal.id_lancamento_local && !compLocal.id_lancamento_remoto) {
+              const idLancamento = await obterIdRemoto(db, 'transacoes', compLocal.id_lancamento_local);
+              if (!idLancamento) {
+                throw new Error('O lançamento vinculado ainda aguarda sincronização.');
+              }
+              await atualizarStatusComprovante(
+                db,
+                idComp,
+                'SINCRONIZADO',
+                compLocal.caminho_remoto,
+                null,
+                idLancamento
+              );
+              await removerOperacaoSync(db, item.id);
+              processadas++;
+              continue;
+            }
             await atualizarStatusComprovante(db, idComp, 'SINCRONIZADO', compLocal.caminho_remoto);
             await removerOperacaoSync(db, item.id);
             processadas++;
@@ -202,6 +220,9 @@ export async function sincronizarOperacoes(usuarioId) {
             let idLancamentoFinal = compLocal.id_lancamento_remoto;
             if (!idLancamentoFinal && compLocal.id_lancamento_local) {
               idLancamentoFinal = await obterIdRemoto(db, 'transacoes', compLocal.id_lancamento_local);
+            }
+            if (compLocal.id_lancamento_local && !idLancamentoFinal) {
+              throw new Error('O lançamento vinculado ainda aguarda sincronização.');
             }
 
             const caminhoRemoto = await enviarComprovante(
@@ -256,7 +277,7 @@ export async function sincronizarOperacoes(usuarioId) {
                 name: compLocal.nome_arquivo,
                 mimeType: compLocal.mime_type,
               });
-              await atualizarStatusComprovante(db, idComp, 'SINCRONIZADO', caminhoRemoto);
+              await atualizarStatusComprovante(db, idComp, 'ENVIADO_PENDENTE', caminhoRemoto);
             }
 
             if (caminhoRemoto) {
@@ -287,7 +308,28 @@ export async function sincronizarOperacoes(usuarioId) {
           };
 
           const resposta = await registrarTransacao(payloadEnvio);
-          const idRemoto = resposta?.financiamentoId || resposta?.lancamento?.id || idLocal;
+          if (!resposta?.sucesso) {
+            throw new Error(resposta?.mensagem || 'O backend não confirmou a persistência da transação.');
+          }
+          const idRemoto = resposta?.financiamentoId || resposta?.lancamento?.id;
+          if (!idRemoto) {
+            throw new Error('O backend confirmou a requisição sem retornar o identificador remoto da transação.');
+          }
+
+          for (const anexoItem of anexosLocais) {
+            const idComp = anexoItem.id || anexoItem.idComprovante;
+            const compLocal = await obterComprovanteLocal(db, idComp);
+            if (compLocal?.caminho_remoto) {
+              await atualizarStatusComprovante(
+                db,
+                idComp,
+                'SINCRONIZADO',
+                compLocal.caminho_remoto,
+                null,
+                idRemoto
+              );
+            }
+          }
 
           await salvarMapeamentoId(db, 'transacoes', idLocal, idRemoto);
           await salvarMapeamentoId(db, 'lancamentos', idLocal, idRemoto);
@@ -459,6 +501,9 @@ export async function sincronizarOperacoes(usuarioId) {
     }
 
     const gps = await sincronizarPosicoesGpsPendentes(usuarioId);
+    if (processadas > 0) {
+      notificarSincronizacaoFinanceira({ sucesso: gps.sucesso, processadas });
+    }
     return {
       sucesso: gps.sucesso,
       processadas,

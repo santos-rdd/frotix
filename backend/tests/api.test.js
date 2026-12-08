@@ -100,6 +100,18 @@ async function chamar(metodo, caminho, { token: tk, corpo, form } = {}) {
   return { status: r.status, json: await r.json().catch(() => null) };
 }
 
+async function enviarComprovanteTeste(tk) {
+  const form = new FormData();
+  form.append(
+    'comprovante',
+    new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+    'recibo.png'
+  );
+  const resposta = await chamar('POST', '/comprovantes/upload', { token: tk, form });
+  assert.equal(resposta.status, 201);
+  return resposta.json.caminho;
+}
+
 before(async () => {
   const auth = await import('../controllers/authController.js');
   auth.definirVerificadorGoogle(async (idToken) => {
@@ -580,17 +592,18 @@ test('visão da frota mantém despesas e percentuais dentro do período solicita
 
 
 test('transação grava o usuário logado e a categoria pelo id (I5, I3)', async () => {
+  const caminhoFoto = await enviarComprovanteTeste(T.motorista2);
   const r = await chamar('POST', '/financeiro/transacoes', {
     token: T.motorista2,
     corpo: { tipo: 'saida', descricao: 'Pedágio', valorParcela: '45,90', idCategoria: CAT_DIESEL, idFormaPagamento: 'f1',
-      anexos: { comprovantes: ['file:///data/user/0/foto.jpg'], fotos: ['m2/2026/a.jpg'] } },
+      anexos: { fotos: [caminhoFoto] } },
   });
   assert.equal(r.status, 201);
   assert.equal(r.json.lancamento.id_usuario, MOTORISTA_2);
   assert.equal(r.json.lancamento.id_categoria, CAT_DIESEL);
   assert.equal(r.json.lancamento.valor, 45.9);
   assert.equal(r.json.lancamento.comprovante_url, null);
-  assert.equal(r.json.lancamento.foto_url, 'm2/2026/a.jpg');
+  assert.equal(r.json.lancamento.foto_url, caminhoFoto);
 });
 
 test('categoria pelo nome ainda funciona e nome desconhecido não quebra (C5)', async () => {
@@ -611,6 +624,66 @@ test('transação valida tipo, descrição e valor', async () => {
   assert.equal((await chamar('POST', '/financeiro/transacoes', { token: T.admin, corpo: { tipo: 'saida', descricao: 'a', valorParcela: 0 } })).status, 400);
 });
 
+test('comprovantes financeiros de alto valor precisam existir e pertencer ao usuário', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const caminhoMotorista1 = await enviarComprovanteTeste(T.motorista1);
+  const semComprovante = await chamar('POST', '/financeiro/transacoes', {
+    token: T.motorista2,
+    corpo: { tipo: 'saida', descricao: 'Manutenção', valorParcela: 10000 },
+  });
+  assert.equal(semComprovante.status, 400);
+
+  const comprovanteAlheio = await chamar('POST', '/financeiro/transacoes', {
+    token: T.motorista2,
+    corpo: {
+      tipo: 'saida',
+      descricao: 'Manutenção',
+      valorParcela: 10000,
+      anexos: { comprovantes: [caminhoMotorista1] },
+    },
+  });
+  assert.equal(comprovanteAlheio.status, 400);
+
+  const caminhoProprio = await enviarComprovanteTeste(T.motorista2);
+  const comComprovante = await chamar('POST', '/financeiro/transacoes', {
+    token: T.motorista2,
+    corpo: {
+      tipo: 'saida',
+      descricao: 'Manutenção',
+      valorParcela: 10000,
+      anexos: { comprovantes: [caminhoProprio] },
+    },
+  });
+  assert.equal(comComprovante.status, 201);
+  assert.equal(comComprovante.json.lancamento.comprovante_url, caminhoProprio);
+  fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
+});
+
+test('repetição idempotente associa comprovantes ainda não vinculados', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const idLocal = 'tx_idempotencia_comprovante';
+  const inicial = await chamar('POST', '/financeiro/transacoes', {
+    token: T.motorista2,
+    corpo: { idLocal, tipo: 'saida', descricao: 'Despesa', valorParcela: 250 },
+  });
+  assert.equal(inicial.status, 201);
+
+  const caminho = await enviarComprovanteTeste(T.motorista2);
+  const repetida = await chamar('POST', '/financeiro/transacoes', {
+    token: T.motorista2,
+    corpo: {
+      idLocal,
+      tipo: 'saida',
+      descricao: 'Despesa',
+      valorParcela: 250,
+      anexos: { comprovantes: [caminho] },
+    },
+  });
+  assert.equal(repetida.status, 200);
+  assert.equal(repetida.json.lancamento.comprovante_url, caminho);
+  fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
+});
+
 test('dívida exige 2+ parcelas e grava dono e categoria no financiamento (I6)', async () => {
   const r1 = await chamar('POST', '/financeiro/transacoes', {
     token: T.financeiro, corpo: { tipo: 'divida', descricao: 'Pneus', valorParcela: 500, quantidadeParcelas: 1 },
@@ -628,6 +701,113 @@ test('dívida exige 2+ parcelas e grava dono e categoria no financiamento (I6)',
   assert.equal(fin.valor_total, 1500);
   const parcelas = fake.tabelas.lancamentos_financeiros.filter((l) => l.id_financiamento === fin.id);
   assert.deepEqual(parcelas.map((p) => p.data_vencimento), ['2026-12-10', '2027-01-10', '2027-02-10']);
+});
+
+test('dívida de alto valor exige e associa comprovante às parcelas', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const financiamentosOriginais = [...fake.tabelas.financiamentos];
+  const semComprovante = await chamar('POST', '/financeiro/transacoes', {
+    token: T.financeiro,
+    corpo: { tipo: 'divida', descricao: 'Equipamento', valorParcela: 5000, quantidadeParcelas: 2 },
+  });
+  assert.equal(semComprovante.status, 400);
+
+  const caminho = await enviarComprovanteTeste(T.financeiro);
+  const resposta = await chamar('POST', '/financeiro/transacoes', {
+    token: T.financeiro,
+    corpo: {
+      tipo: 'divida',
+      descricao: 'Equipamento',
+      valorParcela: 5000,
+      quantidadeParcelas: 2,
+      anexos: { comprovantes: [caminho] },
+    },
+  });
+  assert.equal(resposta.status, 201);
+  const parcelas = fake.tabelas.lancamentos_financeiros.filter(
+    (item) => item.id_financiamento === resposta.json.financiamentoId
+  );
+  assert.equal(parcelas.length, 2);
+  assert.ok(parcelas.every((item) => item.comprovante_url === caminho));
+  fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
+  fake.tabelas.financiamentos = financiamentosOriginais;
+});
+
+test('módulo financeiro exige comprovante para transações e financiamentos de alto valor', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const financiamentosOriginais = [...fake.tabelas.financiamentos];
+  const transacaoSemComprovante = await chamar('POST', '/financial/transactions', {
+    token: T.motorista1,
+    corpo: {
+      description: 'Reparo',
+      amount: 10000,
+      type: 'EXPENSE',
+      categoryId: CAT_DIESEL,
+      date: hoje,
+    },
+  });
+  assert.equal(transacaoSemComprovante.status, 400);
+
+  const transacaoForm = new FormData();
+  for (const [chave, valor] of Object.entries({
+    description: 'Reparo',
+    amount: '10000',
+    type: 'EXPENSE',
+    categoryId: CAT_DIESEL,
+    date: hoje,
+  })) transacaoForm.append(chave, valor);
+  transacaoForm.append(
+    'comprovante',
+    new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+    'reparo.png'
+  );
+  const transacaoComComprovante = await chamar('POST', '/financial/transactions', {
+    token: T.motorista1,
+    form: transacaoForm,
+  });
+  assert.equal(transacaoComComprovante.status, 201);
+  const lancamento = fake.tabelas.lancamentos_financeiros.find(
+    (item) => item.id === transacaoComComprovante.json.dados.id
+  );
+  assert.ok(lancamento.comprovante_url);
+
+  const financiamentoSemComprovante = await chamar('POST', '/financial/financings', {
+    token: T.motorista1,
+    corpo: {
+      description: 'Equipamento',
+      installmentAmount: 5000,
+      installments: 2,
+      firstDueDate: hoje,
+      categoryId: CAT_DIESEL,
+    },
+  });
+  assert.equal(financiamentoSemComprovante.status, 400);
+
+  const financiamentoForm = new FormData();
+  for (const [chave, valor] of Object.entries({
+    description: 'Equipamento',
+    installmentAmount: '5000',
+    installments: '2',
+    firstDueDate: hoje,
+    categoryId: CAT_DIESEL,
+  })) financiamentoForm.append(chave, valor);
+  financiamentoForm.append(
+    'comprovante',
+    new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+    'equipamento.png'
+  );
+  const financiamentoComComprovante = await chamar('POST', '/financial/financings', {
+    token: T.motorista1,
+    form: financiamentoForm,
+  });
+  assert.equal(financiamentoComComprovante.status, 201);
+  const parcelas = fake.tabelas.lancamentos_financeiros.filter(
+    (item) => item.id_financiamento === financiamentoComComprovante.json.dados.id
+  );
+  assert.equal(parcelas.length, 2);
+  assert.ok(parcelas.every((item) => item.comprovante_url));
+  fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
+  fake.tabelas.financiamentos = financiamentosOriginais;
 });
 
 test('idempotência: repetição de requisição com idLocal não duplica transação', async () => {
@@ -701,7 +881,40 @@ test('atividades recentes: motorista só vê os próprios lançamentos', async (
   assert.deepEqual(r.json.atividades.map((a) => a.id), ['l2']);
 });
 
+test('atividades recentes: dívida sincronizada aparece uma vez com o id local estável', async () => {
+  const idLocal = `divida_feed_${randomUUID()}`;
+  const criada = await chamar('POST', '/financeiro/transacoes', {
+    token: T.financeiro,
+    corpo: {
+      idLocal,
+      tipo: 'divida',
+      descricao: 'Seguro offline',
+      valorParcela: 200,
+      quantidadeParcelas: 3,
+      idCategoria: CAT_DIESEL,
+    },
+  });
+  assert.equal(criada.status, 201);
+  const primeiraParcela = fake.tabelas.lancamentos_financeiros.find(
+    (item) => item.id_financiamento === criada.json.financiamentoId && item.numero_parcela === 1
+  );
+  primeiraParcela.status = 'PAGO';
+
+  const resposta = await chamar('GET', '/resumo/atividades-recentes?limite=50', {
+    token: T.financeiro,
+  });
+  assert.equal(resposta.status, 200);
+  const atividadesDivida = resposta.json.atividades.filter((item) => item.idLocal === idLocal);
+  assert.equal(atividadesDivida.length, 1);
+  assert.equal(atividadesDivida[0].titulo, 'Seguro offline');
+  assert.equal(atividadesDivida[0].valor, '- R$ 200,00');
+  assert.equal(atividadesDivida[0].tipo, 'divida');
+});
+
 test('módulo financeiro legado restringe consultas e mutações ao usuário autenticado', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const financiamentosOriginais = [...fake.tabelas.financiamentos];
+  const viagensOriginais = [...fake.tabelas.viagens];
   const lista = await chamar(
     'GET',
     `/financial/transactions?userId=${FINANCEIRO}`,
@@ -825,18 +1038,9 @@ test('módulo financeiro legado restringe consultas e mutações ao usuário aut
   assert.equal(financiamentoDeOutro.status, 404);
   assert.equal(financiamentoDeOutro.json.dados, undefined);
 
-  fake.tabelas.viagens = fake.tabelas.viagens.filter((item) => item.id !== viagemDeOutroId);
-  fake.tabelas.lancamentos_financeiros = fake.tabelas.lancamentos_financeiros.filter(
-    (item) => item.id !== criada.json.dados.id && item.id !== lancamentoDeOutroId
-  );
-  fake.tabelas.financiamentos = fake.tabelas.financiamentos.filter(
-    (item) =>
-      item.id !== userIdForjado.json.dados.id &&
-      item.id !== financiamentoDeOutroId
-  );
-  fake.tabelas.lancamentos_financeiros = fake.tabelas.lancamentos_financeiros.filter(
-    (item) => item.id_financiamento !== userIdForjado.json.dados.id
-  );
+  fake.tabelas.viagens = viagensOriginais;
+  fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
+  fake.tabelas.financiamentos = financiamentosOriginais;
 });
 
 test('projeção financeira global permite apenas Admin e Financeiro', async () => {

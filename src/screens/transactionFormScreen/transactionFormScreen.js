@@ -170,7 +170,7 @@ export default function TransactionFormScreen({ route, navigation }) {
   }, [route?.params?.usuario?.id, route?.params?.usuario?.role]);
 
   const updateNumericField = (field, value) => {
-    const cleanedValue = value.replace(/[^0-9.,]/g, '');
+    const cleanedValue = value.replace(/[^0-9.,-]/g, '');
     updateField(field, cleanedValue);
   };
 
@@ -314,9 +314,14 @@ export default function TransactionFormScreen({ route, navigation }) {
     return caminhos;
   };
 
+  const anexosSelecionados = { fotos, documentos, comprovantes };
+
   const handleFinalSubmit = async () => {
     if (enviando) return;
-    const validacao = validarLancamentoFinanceiro(formData, actionType);
+    const validacao = validarLancamentoFinanceiro(formData, actionType, {
+      exigirDocumento: true,
+      anexos: anexosSelecionados,
+    });
     if (validacao) {
       Alert.alert(validacao.titulo, validacao.mensagem);
       return;
@@ -437,19 +442,31 @@ export default function TransactionFormScreen({ route, navigation }) {
   };
 
   const handleMainAction = () => {
-    const validacao = validarLancamentoFinanceiro(formData, actionType);
+    const validacao = validarLancamentoFinanceiro(formData, actionType, {
+      exigirDocumento: step === 'attachment',
+      anexos: anexosSelecionados,
+    });
     if (validacao) {
       Alert.alert(validacao.titulo, validacao.mensagem);
       return;
     }
 
-    if (actionType === 'divida') {
-      handleFinalSubmit();
-      return;
-    }
-
     if (step === 'form') {
-      setStep('attachment');
+      if (actionType !== 'divida') {
+        setStep('attachment');
+        return;
+      }
+
+      const validacaoDocumento = validarLancamentoFinanceiro(formData, actionType, {
+        exigirDocumento: true,
+        anexos: anexosSelecionados,
+      });
+      if (validacaoDocumento?.titulo === 'Comprovante obrigatório') {
+        setStep('attachment');
+        return;
+      }
+
+      handleFinalSubmit();
     } else {
       handleFinalSubmit();
     }

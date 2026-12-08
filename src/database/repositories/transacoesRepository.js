@@ -1,10 +1,31 @@
+import {
+  parcelasParaNumero,
+  totalDividaEmCentavos,
+  valorParaCentavos,
+} from '../../../shared/financialRules.js';
+
 export async function salvarTransacaoLocal(db, dados) {
   const agora = new Date().toISOString();
   const id = dados.id || `local_tx_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-  const valorNum = Number(dados.valor ?? dados.valorParcela) || 0;
-  const qtdParcelas = dados.quantidadeParcelas ? parseInt(dados.quantidadeParcelas, 10) : null;
+  const valorCentavos = valorParaCentavos(dados.valor ?? dados.valorParcela);
+  if (valorCentavos === null) {
+    throw new Error('Valor de transação inválido.');
+  }
+  const valorNum = valorCentavos / 100;
+  const qtdParcelas = dados.quantidadeParcelas ? parcelasParaNumero(dados.quantidadeParcelas) : null;
+  if (String(dados.tipo || '').toLowerCase() === 'divida' &&
+      (qtdParcelas === null || totalDividaEmCentavos(valorNum, qtdParcelas) === null)) {
+    throw new Error('Total de dívida inválido.');
+  }
   const quitacaoNum = dados.valorQuitacaoAntecipada !== undefined && dados.valorQuitacaoAntecipada !== null && dados.valorQuitacaoAntecipada !== ''
-    ? Number(dados.valorQuitacaoAntecipada)
+    ? (() => {
+        const quitacaoCentavos = valorParaCentavos(dados.valorQuitacaoAntecipada);
+        if (quitacaoCentavos === null) throw new Error('Valor de quitação inválido.');
+        if (String(dados.tipo || '').toLowerCase() === 'divida' && quitacaoCentavos > totalDividaEmCentavos(valorNum, qtdParcelas)) {
+          throw new Error('Valor de quitação maior que o total da dívida.');
+        }
+        return quitacaoCentavos / 100;
+      })()
     : null;
 
   await db.runAsync(
