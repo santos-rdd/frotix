@@ -254,6 +254,15 @@ async function complementarAnexosLancamentoExistente(lancamento, usuarioId, anex
 
 const cadastrarTransacao = async (req, res) => {
   try {
+    const usuarioIdEnviado = req.body?.usuarioId || req.body?.id_usuario;
+    if (usuarioIdEnviado && String(usuarioIdEnviado) !== String(req.usuario.id)) {
+      return res.status(403).json({
+        sucesso: false,
+        codigo: 'USUARIO_DIVERGENTE',
+        mensagem: 'A operação pertence a outro usuário autenticado.',
+      });
+    }
+
     const {
       tipo,
       actionType,

@@ -388,11 +388,16 @@ export async function apiJson(caminho, opcoes = {}) {
   try {
     resposta = await apiFetch(caminho, opcoes);
   } catch {
-    throw new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
+    const erro = new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
+    erro.status = null;
+    throw erro;
   }
   const json = await resposta.json().catch(() => ({}));
   if (!resposta.ok || json.sucesso === false) {
-    throw new Error(json.erro || json.error || json.mensagem || `Erro ${resposta.status} no servidor.`);
+    const erro = new Error(json.erro || json.error || json.mensagem || `Erro ${resposta.status} no servidor.`);
+    erro.status = resposta.status;
+    erro.codigo = json.codigo || json.code || null;
+    throw erro;
   }
   return json;
 }

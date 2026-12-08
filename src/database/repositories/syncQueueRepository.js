@@ -1,3 +1,9 @@
+function erroTerminalRecuperavel(item) {
+  if (!['transacoes', 'comprovantes'].includes(item.entidade)) return false;
+  return /401|409|5\d{2}|sess[aã]o|autentica|token|login|expir|timeout|network|internet|conex|econn|ehost|failed|servidor|interno|indispon[ií]vel/i
+    .test(String(item.erro || ''));
+}
+
 export async function adicionarOperacaoSync(db, { id, usuarioId, entidade, operacao, dados }) {
   const agora = new Date().toISOString();
   const idOperacao = id || `${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
@@ -15,11 +21,14 @@ export async function adicionarOperacaoSync(db, { id, usuarioId, entidade, opera
 export async function listarOperacoesPendentes(db, usuarioId, maxTentativas = 5) {
   const agora = Date.now();
   const itens = await db.getAllAsync(
-    `SELECT * FROM sync_queue WHERE usuario_id = ? AND status IN ('PENDENTE', 'FALHA') ORDER BY criado_em ASC`,
+    `SELECT * FROM sync_queue WHERE usuario_id = ? AND status IN ('PENDENTE', 'FALHA', 'FALHA_DEFINITIVA') ORDER BY criado_em ASC`,
     [String(usuarioId)]
   );
 
   return itens.filter((item) => {
+    if (item.status === 'FALHA_DEFINITIVA') {
+      return erroTerminalRecuperavel(item);
+    }
     if (item.status === 'PENDENTE') {
       return true;
     }
@@ -100,13 +109,14 @@ export async function removerOperacaoSync(db, id) {
 
 export async function contarOperacoesPendentes(db, usuarioId, maxTentativas = 5) {
   const itens = await db.getAllAsync(
-    `SELECT status, tentativas FROM sync_queue WHERE usuario_id = ?`,
+    `SELECT status, tentativas, entidade, erro FROM sync_queue WHERE usuario_id = ?`,
     [String(usuarioId)]
   );
 
   return itens.filter((i) => {
     if (i.status === 'PENDENTE' || i.status === 'PROCESSANDO') return true;
     if (i.status === 'FALHA' && i.tentativas < maxTentativas) return true;
+    if (i.status === 'FALHA_DEFINITIVA' && erroTerminalRecuperavel(i)) return true;
     return false;
   }).length;
 }

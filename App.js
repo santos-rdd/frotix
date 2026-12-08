@@ -38,7 +38,11 @@ import {
   restaurarSessaoPersistida,
 } from './src/services/api.js';
 import { abrirBanco } from './src/database/index.js';
-import { iniciarMonitorConectividade, recuperarOperacoesInterrompidas } from './src/services/syncService.js';
+import {
+  iniciarMonitorConectividade,
+  recuperarOperacoesInterrompidas,
+  sincronizarOperacoesDaSessaoAtual,
+} from './src/services/syncService.js';
 import { podeAcessarTela } from './src/navigation/permissions.js';
 
 const Stack = createNativeStackNavigator();
@@ -307,6 +311,9 @@ export default function App() {
       if (!navigationRef.isReady() || !rotaAtual || ROTAS_PUBLICAS.has(rotaAtual.name)) return;
       if (!podeAplicarRestauracaoAutomatica()) return;
 
+      sincronizarOperacoesDaSessaoAtual().catch((erro) => {
+        console.error('Não foi possível sincronizar operações ao retornar ao aplicativo:', erro);
+      });
       navigationRef.dispatch(CommonActions.reset({
         index: 0,
         routes: [{ name: 'Home' }],

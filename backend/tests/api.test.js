@@ -14,6 +14,7 @@ const FINANCEIRO = 'a0000000-0000-0000-0000-000000000003';
 const MOTORISTA_1 = 'a0000000-0000-0000-0000-000000000004';
 const MOTORISTA_2 = 'a0000000-0000-0000-0000-000000000005';
 const INATIVO = 'a0000000-0000-0000-0000-000000000009';
+const ADMIN_2 = 'a0000000-0000-0000-0000-000000000010';
 const VEICULO = 'b0000000-0000-0000-0000-000000000001';
 const CAT_FRETE = 'c0000000-0000-0000-0000-000000000001';
 const CAT_DIESEL = 'c0000000-0000-0000-0000-000000000002';
@@ -29,6 +30,7 @@ const fake = criarFakeSupabase({
     { id: MOTORISTA_1, nome: 'João Silva', email: 'joao@logfin.com', id_perfil: 4, ativo: true },
     { id: MOTORISTA_2, nome: 'Marcos Souza', email: 'marcos@logfin.com', id_perfil: 4, ativo: true },
     { id: INATIVO, nome: 'Antigo', email: 'antigo@logfin.com', id_perfil: 1, ativo: false },
+    { id: ADMIN_2, nome: 'Ana Admin', email: 'ana-admin@logfin.com', id_perfil: 1, ativo: true },
   ],
   veiculos: [
     { id: VEICULO, modelo: 'Scania R450', placa: 'ABC-1234', hodometro: 45789.2, status: 'DISPONIVEL', ativo: true },
@@ -85,6 +87,7 @@ const T = {
   financeiro: token(FINANCEIRO, 3),
   motorista1: token(MOTORISTA_1, 4),
   motorista2: token(MOTORISTA_2, 4),
+  admin2: token(ADMIN_2, 1),
 };
 
 async function chamar(metodo, caminho, { token: tk, corpo, form } = {}) {
@@ -604,6 +607,68 @@ test('transação grava o usuário logado e a categoria pelo id (I5, I3)', async
   assert.equal(r.json.lancamento.valor, 45.9);
   assert.equal(r.json.lancamento.comprovante_url, null);
   assert.equal(r.json.lancamento.foto_url, caminhoFoto);
+});
+
+test('Admin B visualiza lançamentos globais após persistência da transação do Admin A', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const idLocal = 'offline_admin_a_shared_001';
+
+  try {
+    const antes = await chamar('GET', '/financeiro/resumo-geral', { token: T.admin2 });
+    const criada = await chamar('POST', '/financeiro/transacoes', {
+      token: T.admin,
+      corpo: {
+        idLocal,
+        usuarioId: ADMIN,
+        tipo: 'entrada',
+        descricao: 'Entrada criada offline por Admin A',
+        valorParcela: 432.1,
+        data: hoje,
+      },
+    });
+    assert.equal(criada.status, 201);
+    assert.equal(fake.tabelas.lancamentos_financeiros.filter((item) => item.id_local === idLocal).length, 1);
+    assert.equal(fake.tabelas.lancamentos_financeiros.find((item) => item.id_local === idLocal).id_usuario, ADMIN);
+
+    const depois = await chamar('GET', '/financeiro/resumo-geral', { token: T.admin2 });
+    assert.equal(depois.status, 200);
+    assert.equal(Number((depois.json.totalEntradas - antes.json.totalEntradas).toFixed(2)), 432.1);
+
+    const atividades = await chamar('GET', '/resumo/atividades-recentes?limite=50', { token: T.admin2 });
+    assert.equal(atividades.status, 200);
+    assert.ok(atividades.json.atividades.some((item) => item.idLocal === idLocal));
+  } finally {
+    fake.tabelas.lancamentos_financeiros = lancamentosOriginais;
+  }
+});
+
+test('backend rejeita transação e comprovante enviados sob conta diferente da original', async () => {
+  const lancamentosOriginais = [...fake.tabelas.lancamentos_financeiros];
+  const arquivoCount = Object.keys(fake.arquivos).length;
+  const idLocal = 'offline_admin_a_wrong_session_001';
+
+  const transacao = await chamar('POST', '/financeiro/transacoes', {
+    token: T.admin2,
+    corpo: {
+      idLocal,
+      usuarioId: ADMIN,
+      tipo: 'entrada',
+      descricao: 'Não deve ser atribuída ao Admin B',
+      valorParcela: 100,
+    },
+  });
+  assert.equal(transacao.status, 403);
+  assert.equal(transacao.json.codigo, 'USUARIO_DIVERGENTE');
+  assert.equal(fake.tabelas.lancamentos_financeiros.filter((item) => item.id_local === idLocal).length, 0);
+
+  const form = new FormData();
+  form.append('usuarioId', ADMIN);
+  form.append('comprovante', new Blob([Buffer.from([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }), 'recibo.png');
+  const comprovante = await chamar('POST', '/comprovantes/upload', { token: T.admin2, form });
+  assert.equal(comprovante.status, 403);
+  assert.equal(comprovante.json.codigo, 'USUARIO_DIVERGENTE');
+  assert.equal(Object.keys(fake.arquivos).length, arquivoCount);
+  assert.equal(fake.tabelas.lancamentos_financeiros.length, lancamentosOriginais.length);
 });
 
 test('categoria pelo nome ainda funciona e nome desconhecido não quebra (C5)', async () => {

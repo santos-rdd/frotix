@@ -51,7 +51,7 @@ export const listarLancamentos = (filtros) => apiJson(`/financeiro/lancamentos${
 export const listarDividas = () => apiJson('/financeiro/dividas');
 export const detalharDivida = (id) => apiJson(`/financeiro/dividas/${encodeURIComponent(id)}`);
 
-export async function enviarComprovante(arquivo, idLancamento) {
+export async function enviarComprovante(arquivo, idLancamento, usuarioId) {
   const nome = arquivo.name || arquivo.fileName || arquivo.uri.split('/').pop() || 'comprovante.jpg';
   const extensao = (/\.(\w+)$/.exec(nome)?.[1] || 'jpg').toLowerCase();
   const tipos = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', pdf: 'application/pdf' };
@@ -59,14 +59,23 @@ export async function enviarComprovante(arquivo, idLancamento) {
   const form = new FormData();
   form.append('comprovante', { uri: arquivo.uri, name: nome, type: arquivo.mimeType || tipos[extensao] || 'image/jpeg' });
   if (idLancamento) form.append('idLancamento', idLancamento);
+  if (usuarioId) form.append('usuarioId', usuarioId);
 
   let resposta;
   try {
     resposta = await apiFetch('/comprovantes/upload', { method: 'POST', body: form });
   } catch {
-    throw new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
+    const erro = new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
+    erro.status = null;
+    throw erro;
   }
   const json = await resposta.json().catch(() => ({}));
-  if (!resposta.ok) throw new Error(json.erro || 'Falha ao enviar o comprovante.');
+  if (!resposta.ok) {
+    const erro = new Error(json.erro || 'Falha ao enviar o comprovante.');
+    erro.status = resposta.status;
+    erro.codigo = json.codigo || json.code || null;
+    throw erro;
+  }
+  if (!json.caminho) throw new Error('O servidor não confirmou o caminho remoto do comprovante.');
   return json.caminho;
 }

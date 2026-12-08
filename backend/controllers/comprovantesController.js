@@ -44,6 +44,15 @@ async function garantirBucket() {
 
 export async function enviarComprovante(req, res) {
   try {
+    const usuarioIdEnviado = req.body?.usuarioId || req.body?.id_usuario;
+    if (usuarioIdEnviado && String(usuarioIdEnviado) !== String(req.usuario.id)) {
+      return res.status(403).json({
+        sucesso: false,
+        codigo: 'USUARIO_DIVERGENTE',
+        erro: 'O comprovante pertence a outro usuário autenticado.',
+      });
+    }
+
     if (!req.file) {
       return res.status(400).json({
         sucesso: false,

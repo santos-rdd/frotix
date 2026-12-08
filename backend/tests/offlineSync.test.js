@@ -54,12 +54,14 @@ import {
   listarUsuariosLocais,
 } from '../../src/services/localDataService.js';
 import { definirFileSystem } from '../../src/services/comprovanteStorageService.js';
+import { definirSecureStore, salvarToken } from '../../src/services/api.js';
 import {
   definirNetInfo,
   iniciarMonitorConectividade,
   pararMonitorConectividade,
   recuperarOperacoesInterrompidas,
   sincronizarOperacoes,
+  sincronizarOperacoesDaSessaoAtual,
 } from '../../src/services/syncService.js';
 import { assinarSincronizacaoFinanceira } from '../../src/services/financialSyncEvents.js';
 import {
@@ -71,6 +73,24 @@ import {
   salvarResumoFinanceiroConfirmado,
 } from '../../src/services/financialOfflineViewService.js';
 import { definirInstanciaBanco } from '../../src/database/index.js';
+
+const tokensSeguros = new Map();
+definirSecureStore({
+  async setItemAsync(chave, valor) {
+    tokensSeguros.set(chave, valor);
+  },
+  async getItemAsync(chave) {
+    return tokensSeguros.get(chave) || null;
+  },
+  async deleteItemAsync(chave) {
+    tokensSeguros.delete(chave);
+  },
+});
+
+async function definirUsuarioSync(usuarioId) {
+  const claims = Buffer.from(JSON.stringify({ sub: usuarioId })).toString('base64url');
+  await salvarToken(`teste.${claims}.assinatura`);
+}
 
 function criarBancoMemoria() {
   const syncQueue = new Map();
@@ -330,18 +350,18 @@ function criarBancoMemoria() {
     async getAllAsync(sql, params = []) {
       const sqlNorm = sql.replace(/\s+/g, ' ').trim();
 
-      if (sqlNorm.startsWith('SELECT * FROM sync_queue WHERE usuario_id = ? AND status IN (\'PENDENTE\', \'FALHA\')')) {
+      if (sqlNorm.startsWith('SELECT * FROM sync_queue WHERE usuario_id = ? AND status IN (\'PENDENTE\', \'FALHA\', \'FALHA_DEFINITIVA\')')) {
         const [usuario_id] = params;
         return Array.from(syncQueue.values())
-          .filter((item) => item.usuario_id === String(usuario_id) && (item.status === 'PENDENTE' || item.status === 'FALHA'))
+          .filter((item) => item.usuario_id === String(usuario_id) && ['PENDENTE', 'FALHA', 'FALHA_DEFINITIVA'].includes(item.status))
           .sort((a, b) => String(a.criado_em || '').localeCompare(String(b.criado_em || '')));
       }
 
-      if (sqlNorm.startsWith('SELECT status, tentativas FROM sync_queue WHERE usuario_id = ?')) {
+      if (sqlNorm.startsWith('SELECT status, tentativas, entidade, erro FROM sync_queue WHERE usuario_id = ?')) {
         const [usuario_id] = params;
         return Array.from(syncQueue.values())
           .filter((item) => item.usuario_id === String(usuario_id))
-          .map((i) => ({ status: i.status, tentativas: i.tentativas }));
+          .map((i) => ({ status: i.status, tentativas: i.tentativas, entidade: i.entidade, erro: i.erro }));
       }
 
       if (sqlNorm.startsWith('SELECT * FROM comprovantes_locais WHERE id_lancamento_local = ?')) {
@@ -454,6 +474,33 @@ test('fila de sincronização: ciclo de vida, retentativas e limiar de falha def
   });
   await marcarOperacaoFalha(db, 'op_2', 'Dados inválidos 400', true);
   assert.equal(db.tabelas.syncQueue.get('op_2').status, 'FALHA_DEFINITIVA');
+});
+
+test('fila recupera falhas terminais antigas de autenticação sem reabrir erros de validação', async () => {
+  const db = criarBancoMemoria();
+  const usuarioId = 'usr_recuperacao_falha_antiga';
+
+  await adicionarOperacaoSync(db, {
+    id: 'op_auth_antiga',
+    usuarioId,
+    entidade: 'transacoes',
+    operacao: 'CRIAR',
+    dados: { idLocal: 'tx_auth_antiga' },
+  });
+  await marcarOperacaoFalha(db, 'op_auth_antiga', 'Sua sessão expirou. Entre novamente.', true);
+  await adicionarOperacaoSync(db, {
+    id: 'op_validacao_antiga',
+    usuarioId,
+    entidade: 'transacoes',
+    operacao: 'CRIAR',
+    dados: { idLocal: 'tx_validacao_antiga' },
+  });
+  await marcarOperacaoFalha(db, 'op_validacao_antiga', 'Informe um valor válido.', true);
+
+  const recuperaveis = await listarOperacoesPendentes(db, usuarioId);
+  assert.deepEqual(recuperaveis.map((item) => item.id), ['op_auth_antiga']);
+  assert.equal(await contarOperacoesPendentes(db, usuarioId), 1);
+  assert.equal(db.tabelas.syncQueue.size, 2);
 });
 
 test('recuperação de operações em PROCESSANDO após fechamento inesperado', async () => {
@@ -599,9 +646,57 @@ test('monitor de conectividade: inscrição, disparo e cancelamento limpo', asyn
   pararMonitorConectividade();
 });
 
+test('reconexão dispara sincronização da sessão atual sem descartar a fila', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_reconnect_admin';
+  await definirUsuarioSync(usuarioId);
+  const transacao = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'entrada',
+    descricao: 'Reconectada automaticamente',
+    valorParcela: 250,
+  });
+  let ouvinteRegistrado = null;
+  const mockNetInfo = {
+    addEventListener(fn) {
+      ouvinteRegistrado = fn;
+      return () => {};
+    },
+  };
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = async (entrada, opcoes = {}) => {
+    const url = new URL(String(entrada));
+    if (url.pathname === '/') return new Response('ok', { status: 200 });
+    const payload = JSON.parse(opcoes.body);
+    assert.equal(payload.usuarioId, usuarioId);
+    return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'remoto_reconectado' } }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  definirNetInfo(mockNetInfo);
+  const cancelar = iniciarMonitorConectividade();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(typeof ouvinteRegistrado, 'function');
+    ouvinteRegistrado({ isConnected: false, isInternetReachable: false });
+    ouvinteRegistrado({ isConnected: true, isInternetReachable: true });
+    await new Promise((resolve) => setTimeout(resolve, 1700));
+
+    assert.equal(db.tabelas.syncQueue.size, 0);
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_reconectado');
+  } finally {
+    cancelar();
+    definirNetInfo(null);
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
 test('sincronização bloqueia execuções concorrentes simultâneas', async () => {
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
+  await definirUsuarioSync('usr_sem_backend');
 
   const p1 = sincronizarOperacoes('usr_sem_backend');
   const p2 = sincronizarOperacoes('usr_sem_backend');
@@ -862,6 +957,7 @@ test('reconexão sincroniza entrada, saída e dívida sem duplicar o resumo ou a
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_fin_reconnect';
+  await definirUsuarioSync(usuarioId);
   const transacoes = [
     { tipo: 'entrada', descricao: 'Frete offline', valorParcela: 1000 },
     { tipo: 'saida', descricao: 'Combustível offline', valorParcela: 250 },
@@ -954,6 +1050,7 @@ test('resposta sem ID remoto não remove nem confirma a transação pendente', a
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_fin_sem_ack';
+  await definirUsuarioSync(usuarioId);
   const transacao = await salvarTransacaoOffline(usuarioId, {
     tipo: 'entrada',
     descricao: 'Confirmação incompleta',
@@ -978,8 +1075,178 @@ test('resposta sem ID remoto não remove nem confirma a transação pendente', a
     const operacao = db.tabelas.syncQueue.get(`sync_${transacao.id}`);
     assert.equal(resultado.processadas, 0);
     assert.equal(operacao.status, 'FALHA');
-    assert.equal(registroLocal.status_sync, 'PENDENTE');
+    assert.equal(registroLocal.status_sync, 'FALHA_SYNC');
     assert.equal(registroLocal.id_remoto, null);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('sessão de outra conta não envia nem altera transação ou comprovante pendente', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioA = 'usr_offline_admin_a';
+  const usuarioB = 'usr_offline_admin_b';
+  const arquivos = new Set();
+  definirFileSystem({
+    documentDirectory: 'file:///documentos/',
+    async getInfoAsync(uri) {
+      return uri.endsWith('/')
+        ? { exists: false }
+        : { exists: arquivos.has(uri), size: 256 };
+    },
+    async makeDirectoryAsync() {},
+    async copyAsync({ to }) {
+      arquivos.add(to);
+    },
+  });
+
+  const transacao = await salvarTransacaoOffline(usuarioA, {
+    tipo: 'saida',
+    descricao: 'Comprovante protegido',
+    valorParcela: 100,
+  }, {
+    documentos: [{ uri: 'file:///documentos/nota.pdf', name: 'nota.pdf', mimeType: 'application/pdf' }],
+  });
+  const comprovante = transacao.comprovantes[0];
+  const fetchOriginal = globalThis.fetch;
+  let chamadasBackend = 0;
+  let usuarioRecebido;
+  let persistidas = 0;
+  globalThis.fetch = async (entrada, opcoes = {}) => {
+    const url = new URL(String(entrada));
+    if (url.pathname === '/') return new Response('ok', { status: 200 });
+    chamadasBackend++;
+    if (url.pathname.endsWith('/comprovantes/upload')) {
+      usuarioRecebido = opcoes.body.get('usuarioId');
+      return new Response(JSON.stringify({ sucesso: true, caminho: `${usuarioA}/2026-01-01/nota.pdf` }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url.pathname.endsWith('/financeiro/transacoes')) {
+      const payload = JSON.parse(opcoes.body);
+      usuarioRecebido = payload.usuarioId;
+      persistidas++;
+      return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'remoto_a_1' } }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  try {
+    await definirUsuarioSync(usuarioB);
+    const bloqueada = await sincronizarOperacoes(usuarioA);
+    assert.equal(bloqueada.motivo, 'sessao_usuario_diferente');
+    assert.equal(chamadasBackend, 0);
+    assert.equal(await contarOperacoesPendentes(db, usuarioA), 1);
+    assert.equal(db.tabelas.syncQueue.size, 1);
+    assert.equal((await obterTransacaoOffline(transacao.id)).status_sync, 'PENDENTE');
+    assert.equal((await obterComprovanteLocal(db, comprovante.id)).uri_local, comprovante.uri);
+
+    await definirUsuarioSync(usuarioA);
+    const sincronizada = await sincronizarOperacoesDaSessaoAtual();
+    const comprovanteAtualizado = await obterComprovanteLocal(db, comprovante.id);
+    assert.equal(sincronizada.processadas, 1);
+    assert.equal(usuarioRecebido, usuarioA);
+    assert.equal(persistidas, 1);
+    assert.equal(db.tabelas.syncQueue.size, 0);
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_a_1');
+    assert.equal(comprovanteAtualizado.status, 'SINCRONIZADO');
+    assert.equal(comprovanteAtualizado.id_lancamento_remoto, 'remoto_a_1');
+  } finally {
+    definirFileSystem(null);
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('status HTTP de autenticação, autorização, conflito, validação e servidor preservam a fila', async () => {
+  const casos = [
+    { status: 401, estado: 'AGUARDANDO_AUTENTICACAO', fila: 'PENDENTE' },
+    { status: 403, estado: 'FALHA_SYNC', fila: 'FALHA_DEFINITIVA' },
+    { status: 409, estado: 'AGUARDANDO_REENVIO', fila: 'PENDENTE' },
+    { status: 422, estado: 'FALHA_SYNC', fila: 'FALHA_DEFINITIVA' },
+    { status: 500, estado: 'AGUARDANDO_REENVIO', fila: 'PENDENTE' },
+  ];
+
+  for (const caso of casos) {
+    const db = criarBancoMemoria();
+    definirInstanciaBanco(db);
+    const usuarioId = `usr_http_${caso.status}`;
+    await definirUsuarioSync(usuarioId);
+    const transacao = await salvarTransacaoOffline(usuarioId, {
+      tipo: 'entrada',
+      descricao: `Falha HTTP ${caso.status}`,
+      valorParcela: 100,
+    });
+    const fetchOriginal = globalThis.fetch;
+    globalThis.fetch = async (entrada) => {
+      const url = new URL(String(entrada));
+      if (url.pathname === '/') return new Response('ok', { status: 200 });
+      return new Response(JSON.stringify({ sucesso: false, codigo: `HTTP_${caso.status}`, mensagem: `Falha ${caso.status}` }), {
+        status: caso.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    try {
+      await sincronizarOperacoes(usuarioId);
+      assert.equal(db.tabelas.syncQueue.get(`sync_${transacao.id}`).status, caso.fila);
+      assert.equal((await obterTransacaoOffline(transacao.id)).status_sync, caso.estado);
+      assert.equal(db.tabelas.syncQueue.size, 1);
+      assert.equal(await contarOperacoesPendentes(db, usuarioId), caso.fila === 'PENDENTE' ? 1 : 0);
+      const atividade = combinarAtividadesRecentes([], await listarTransacoesLocais(usuarioId))[0];
+      assert.notEqual(atividade.saldoApos, 'Pendente de sincronização');
+    } finally {
+      globalThis.fetch = fetchOriginal;
+    }
+  }
+});
+
+test('falha temporária é tentada novamente e só remove a operação após ID remoto', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_retry_financeiro';
+  await definirUsuarioSync(usuarioId);
+  const transacao = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'entrada',
+    descricao: 'Retentativa segura',
+    valorParcela: 100,
+  });
+  const fetchOriginal = globalThis.fetch;
+  let tentativas = 0;
+  let insercoes = 0;
+  globalThis.fetch = async (entrada) => {
+    const url = new URL(String(entrada));
+    if (url.pathname === '/') return new Response('ok', { status: 200 });
+    tentativas++;
+    if (tentativas === 1) {
+      return new Response(JSON.stringify({ sucesso: false, mensagem: 'Backend indisponível' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    insercoes++;
+    return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'remoto_retry_1' } }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const primeira = await sincronizarOperacoes(usuarioId);
+    assert.equal(primeira.processadas, 0);
+    assert.equal(await contarOperacoesPendentes(db, usuarioId), 1);
+    assert.equal((await obterTransacaoOffline(transacao.id)).status_sync, 'AGUARDANDO_REENVIO');
+
+    const segunda = await sincronizarOperacoes(usuarioId);
+    assert.equal(segunda.processadas, 1);
+    assert.equal(tentativas, 2);
+    assert.equal(insercoes, 1);
+    assert.equal(db.tabelas.syncQueue.size, 0);
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_retry_1');
   } finally {
     globalThis.fetch = fetchOriginal;
   }
@@ -1388,6 +1655,7 @@ test('financeiro offline: integridade de entradas, saídas e dívidas com idempo
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_financeiro_teste';
+  await definirUsuarioSync(usuarioId);
 
 
   const entrada = await salvarTransacaoOffline(usuarioId, {
@@ -1425,6 +1693,7 @@ test('sincronização resolve o id local da viagem antes de enviar o lançamento
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_viagem_financeira';
+  await definirUsuarioSync(usuarioId);
   const idViagemLocal = 'local_rota_financeira';
   await salvarTransacaoOffline(usuarioId, {
     tipo: 'saida',
@@ -1466,6 +1735,7 @@ test('sincronização só conclui comprovante após associá-lo ao lançamento e
   const db = criarBancoMemoria();
   definirInstanciaBanco(db);
   const usuarioId = 'usr_fin_sync_proof';
+  await definirUsuarioSync(usuarioId);
   const arquivos = new Set();
   definirFileSystem({
     documentDirectory: 'file:///documentos/',

@@ -150,7 +150,13 @@ function formatarValorAtividade(tipo, centavos) {
 function atividadeLocal(transacao) {
   const tipo = String(transacao.tipo || '').toUpperCase();
   const valorCentavos = emCentavos(transacao.valor ?? transacao.valorParcela);
-  const pendenteSync = String(lerCampo(transacao, 'statusSync', 'status_sync') || 'PENDENTE').toUpperCase() !== 'SINCRONIZADO';
+  const statusSync = String(lerCampo(transacao, 'statusSync', 'status_sync') || 'PENDENTE').toUpperCase();
+  const pendenteSync = statusSync !== 'SINCRONIZADO';
+  const estadosSync = {
+    AGUARDANDO_AUTENTICACAO: 'Aguardando autenticação para sincronizar',
+    AGUARDANDO_REENVIO: 'Aguardando nova tentativa de sincronização',
+    FALHA_SYNC: 'Falha ao sincronizar',
+  };
   const data = tipo === 'DIVIDA'
     ? transacao.vencimento_primeira || transacao.vencimentoPrimeira || transacao.data
     : transacao.data;
@@ -163,8 +169,8 @@ function atividadeLocal(transacao) {
     dataISO: data,
     createdAt: transacao.criado_em || transacao.criadoEm || transacao.atualizado_em,
     valor: formatarValorAtividade(tipo, valorCentavos),
-    saldoApos: pendenteSync ? 'Pendente de sincronização' : 'Dívida registrada',
-    statusSync: pendenteSync ? 'PENDENTE' : 'SINCRONIZADO',
+    saldoApos: pendenteSync ? estadosSync[statusSync] || 'Pendente de sincronização' : 'Dívida registrada',
+    statusSync: pendenteSync ? statusSync : 'SINCRONIZADO',
   };
 }
 

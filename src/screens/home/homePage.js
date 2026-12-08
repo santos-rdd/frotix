@@ -32,6 +32,7 @@ import { descreverForma } from '../../constants/formasPagamento.js';
 import { listarFormas, criarForma, removerForma } from '../../services/frotix.js';
 import { montarDetalhesDaViagem } from '../../services/routeDetailsService.js';
 import { obterSaudacao } from '../../services/greeting.js';
+import { sincronizarOperacoesDaSessaoAtual } from '../../services/syncService.js';
 
 const { height } = Dimensions.get('window');
 
@@ -86,6 +87,11 @@ function HomePageOutrosPerfis({ navigation, route }) {
   }, []);
 
   useFocusEffect(useCallback(() => { carregarFormas(); }, [carregarFormas]));
+  useFocusEffect(useCallback(() => {
+    sincronizarOperacoesDaSessaoAtual().catch((erro) => {
+      console.error('Não foi possível sincronizar operações ao abrir a tela inicial:', erro);
+    });
+  }, []));
 
   const handleSalvarForma = async (novaForma) => {
     try {
