@@ -42,9 +42,13 @@ import {
 } from '../../shared/syncDiagnostics.js';
 
 let sincronizacaoEmAndamento = false;
+let sincronizacaoSolicitada = null;
 let instanciaNetInfo = null;
 let monitorSubscricao = null;
-let monitorTimer = null;
+let monitorConectado = null;
+let monitorInternetConfirmada = false;
+let retentativaTimer = null;
+let tentativasRetentativa = 0;
 
 export function definirNetInfo(instancia) {
   instanciaNetInfo = instancia;
@@ -199,6 +203,7 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
   }
 
   if (sincronizacaoEmAndamento) {
+    sincronizacaoSolicitada = gatilho;
     await registrarEventoSyncSemBanco({
       correlationId: idCiclo,
       evento: 'sync_skipped_busy',
@@ -208,6 +213,11 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
     return { sucesso: false, motivo: 'ocupado' };
   }
 
+  if (retentativaTimer) {
+    clearTimeout(retentativaTimer);
+    retentativaTimer = null;
+  }
+  if (gatilho !== 'retry_backoff') tentativasRetentativa = 0;
   sincronizacaoEmAndamento = true;
 
   try {
@@ -218,24 +228,6 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
       usuarioId,
       detalhes: { gatilho },
     });
-
-    const online = await verificarDisponibilidadeBackend((resultado) => registrarEventoSync(db, {
-      correlationId: idCiclo,
-      evento: 'backend_probe',
-      usuarioId,
-      statusHttp: resultado.statusHttp,
-      codigoErro: resultado.codigoErro,
-      mensagemTecnica: resultado.mensagemTecnica,
-      detalhes: { disponivel: resultado.disponivel },
-    }), idCiclo);
-    if (!online) {
-      const gps = await sincronizarPosicoesGpsPendentes(usuarioId);
-      return {
-        sucesso: false,
-        motivo: 'backend_offline',
-        posicoesGps: gps.processadas || 0,
-      };
-    }
 
     const pendencias = await listarOperacoesPendentes(db, usuarioId);
     const resumoFila = await db.getAllAsync(
@@ -274,6 +266,7 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
     }
 
     let processadas = 0;
+    let falhasRecuperaveis = 0;
 
     for (const item of pendencias) {
       let dados;
@@ -459,6 +452,8 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
               usuarioId,
               {
                 correlationId,
+                expectedUserId: String(usuarioId),
+                timeoutMs: 60000,
                 onHttpResponse: ({ statusHttp, metodo, rota }) => registrarEventoSync(db, {
                   correlationId,
                   idLocal: idLancamentoFinal || idComp,
@@ -536,6 +531,8 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
                 mimeType: compLocal.mime_type,
               }, null, usuarioId, {
                 correlationId,
+                expectedUserId: String(usuarioId),
+                timeoutMs: 60000,
                 onHttpResponse: ({ statusHttp, metodo, rota }) => registrarEventoSync(db, {
                   correlationId,
                   idLocal,
@@ -600,6 +597,8 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
           });
           const resposta = await registrarTransacao(payloadEnvio, {
             correlationId,
+            expectedUserId: String(item.usuario_id),
+            timeoutMs: 30000,
             onHttpResponse: ({ statusHttp, metodo, rota }) => registrarEventoSync(db, {
               correlationId,
               idLocal,
@@ -865,7 +864,8 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
               await atualizarStatusComprovante(db, idComp, 'AGUARDANDO_ENVIO', null, mensagemErro);
             }
           }
-          break;
+          falhasRecuperaveis++;
+          continue;
         } else {
           const ehDefinitivo = [400, 403, 422].includes(statusHttp) ||
             /inválid|obrigatór|não permitid|400|403|422/i.test(mensagemErro);
@@ -887,8 +887,15 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
               await atualizarStatusComprovante(db, idComp, 'ERRO', null, mensagemErro);
             }
           }
+          if (!ehDefinitivo) falhasRecuperaveis++;
         }
       }
+    }
+
+    if (falhasRecuperaveis > 0) {
+      agendarRetentativaSincronizacao();
+    } else {
+      tentativasRetentativa = 0;
     }
 
     const gps = await sincronizarPosicoesGpsPendentes(usuarioId);
@@ -902,7 +909,28 @@ export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
     };
   } finally {
     sincronizacaoEmAndamento = false;
+    if (sincronizacaoSolicitada) {
+      const proximoGatilho = sincronizacaoSolicitada;
+      sincronizacaoSolicitada = null;
+      Promise.resolve()
+        .then(() => sincronizarOperacoesDaSessaoAtual(proximoGatilho))
+        .catch((erro) => {
+          console.error('Não foi possível executar a sincronização solicitada durante outra operação:', erro);
+        });
+    }
   }
+}
+
+function agendarRetentativaSincronizacao() {
+  if (retentativaTimer || !monitorSubscricao || monitorConectado === false) return;
+  const atraso = Math.min(1000 * (2 ** tentativasRetentativa), 30000);
+  tentativasRetentativa++;
+  retentativaTimer = setTimeout(() => {
+    retentativaTimer = null;
+    sincronizarOperacoesDaSessaoAtual('retry_backoff').catch((erro) => {
+      console.error('Não foi possível repetir a sincronização após uma falha recuperável:', erro);
+    });
+  }, atraso);
 }
 
 export function iniciarMonitorConectividade(onSyncConcluido) {
@@ -919,20 +947,32 @@ export function iniciarMonitorConectividade(onSyncConcluido) {
         if (!ativo) return;
 
         const conectado = Boolean(estado?.isConnected && estado?.isInternetReachable !== false);
-
-        if (conectado) {
-          if (monitorTimer) clearTimeout(monitorTimer);
-          monitorTimer = setTimeout(async () => {
-            try {
-              const resultado = await sincronizarOperacoesDaSessaoAtual('network_reconnect');
-              if (resultado?.processadas > 0 && typeof onSyncConcluido === 'function') {
-                onSyncConcluido(resultado);
-              }
-            } catch (erro) {
-              console.error('Não foi possível sincronizar operações ao restabelecer a conexão:', erro);
-            }
-          }, 1500);
+        const internetConfirmada = estado?.isInternetReachable === true;
+        const transicaoOnline = conectado && (
+          monitorConectado !== true ||
+          (internetConfirmada && !monitorInternetConfirmada)
+        );
+        monitorConectado = conectado;
+        monitorInternetConfirmada = internetConfirmada;
+        if (!conectado) {
+          if (retentativaTimer) clearTimeout(retentativaTimer);
+          retentativaTimer = null;
+          return;
         }
+        if (!transicaoOnline) return;
+
+        if (retentativaTimer) clearTimeout(retentativaTimer);
+        retentativaTimer = null;
+        tentativasRetentativa = 0;
+        sincronizarOperacoesDaSessaoAtual('network_reconnect')
+          .then((resultado) => {
+            if (resultado?.processadas > 0 && typeof onSyncConcluido === 'function') {
+              onSyncConcluido(resultado);
+            }
+          })
+          .catch((erro) => {
+            console.error('Não foi possível sincronizar operações ao restabelecer a conexão:', erro);
+          });
       });
     } catch (erro) {
       console.error('Não foi possível iniciar o monitor de conectividade:', erro);
@@ -946,10 +986,12 @@ export function iniciarMonitorConectividade(onSyncConcluido) {
 }
 
 export function pararMonitorConectividade() {
-  if (monitorTimer) {
-    clearTimeout(monitorTimer);
-    monitorTimer = null;
+  if (retentativaTimer) {
+    clearTimeout(retentativaTimer);
+    retentativaTimer = null;
   }
+  monitorConectado = null;
+  monitorInternetConfirmada = false;
   if (monitorSubscricao) {
     if (typeof monitorSubscricao === 'function') {
       monitorSubscricao();

@@ -460,6 +460,82 @@ test('renova concorrente uma vez, persiste a rotação e repete cada requisiçã
   assert.equal(chamadasRefresh, 2);
 });
 
+test('requisição financeira não é repetida com a sessão de outra conta após logout', async () => {
+  const store = criarSecureStore();
+  definirSecureStore(store);
+  const tokenA = tokenComClaims({ sub: 'user-a', perfil: 1, exp: 9999999999 });
+  const tokenB = tokenComClaims({ sub: 'user-b', perfil: 1, exp: 9999999999 });
+  await salvarSessao({ access_token: tokenA, refresh_token: 'refresh-a' });
+  definirLogoutEmAndamento(false);
+
+  let iniciarRequisicao;
+  let responderRequisicao;
+  const requisicaoIniciada = new Promise((resolve) => { iniciarRequisicao = resolve; });
+  const respostaPendente = new Promise((resolve) => { responderRequisicao = resolve; });
+  const chamadas = [];
+  globalThis.fetch = async (url, options = {}) => {
+    chamadas.push({ url: String(url), authorization: options.headers.Authorization });
+    iniciarRequisicao();
+    return respostaPendente;
+  };
+
+  const requisicao = apiFetch('/financeiro/transacoes', {
+    method: 'POST',
+    body: { usuarioId: 'user-a' },
+    expectedUserId: 'user-a',
+  });
+  await requisicaoIniciada;
+  await salvarSessao({ access_token: tokenB, refresh_token: 'refresh-b' });
+  responderRequisicao(respostaJson({ erro: 'sessão encerrada' }, 401));
+
+  const resposta = await requisicao;
+  assert.equal(resposta.status, 401);
+  assert.equal(chamadas.length, 1);
+  assert.equal(chamadas[0].authorization, `Bearer ${tokenA}`);
+
+  globalThis.fetch = async () => {
+    throw new Error('A requisição não deve ser enviada com proprietário divergente.');
+  };
+  await assert.rejects(
+    apiFetch('/financeiro/transacoes', {
+      method: 'POST',
+      body: { usuarioId: 'user-a' },
+      expectedUserId: 'user-a',
+    }),
+    (error) => error.status === 403 && error.codigo === 'USUARIO_DIVERGENTE'
+  );
+});
+
+test('requisição de sincronização com timeout aborta a espera HTTP', async () => {
+  const store = criarSecureStore();
+  definirSecureStore(store);
+  await salvarSessao({
+    access_token: tokenComClaims({ sub: 'user-timeout', perfil: 1, exp: 9999999999 }),
+    refresh_token: 'refresh-timeout',
+  });
+  let sinal = null;
+  globalThis.fetch = async (_url, options = {}) => {
+    sinal = options.signal;
+    return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => {
+        const erro = new Error('aborted');
+        erro.name = 'AbortError';
+        reject(erro);
+      }, { once: true });
+    });
+  };
+
+  await assert.rejects(
+    apiFetch('/financeiro/transacoes', {
+      method: 'POST',
+      expectedUserId: 'user-timeout',
+      timeoutMs: 10,
+    }),
+    (error) => error.name === 'AbortError'
+  );
+  assert.equal(sinal.aborted, true);
+});
+
 test('falha temporária de refresh preserva tokens locais e não encerra a sessão', async () => {
   const store = criarSecureStore();
   definirSecureStore(store);

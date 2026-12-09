@@ -54,7 +54,7 @@ import {
   listarUsuariosLocais,
 } from '../../src/services/localDataService.js';
 import { definirFileSystem } from '../../src/services/comprovanteStorageService.js';
-import { definirSecureStore, salvarToken } from '../../src/services/api.js';
+import { definirSecureStore, limparSessao, salvarToken } from '../../src/services/api.js';
 import {
   definirNetInfo,
   iniciarMonitorConectividade,
@@ -686,12 +686,199 @@ test('reconexão dispara sincronização da sessão atual sem descartar a fila',
     },
   };
   const fetchOriginal = globalThis.fetch;
+  let finalizarSync;
+  const syncFinalizada = new Promise((resolve) => { finalizarSync = resolve; });
   globalThis.fetch = async (entrada, opcoes = {}) => {
     const url = new URL(String(entrada));
-    if (url.pathname === '/') return new Response('ok', { status: 200 });
     const payload = JSON.parse(opcoes.body);
     assert.equal(payload.usuarioId, usuarioId);
     return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'remoto_reconectado' } }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  definirNetInfo(mockNetInfo);
+  const cancelar = iniciarMonitorConectividade(finalizarSync);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(typeof ouvinteRegistrado, 'function');
+    ouvinteRegistrado({ isConnected: false, isInternetReachable: false });
+    const inicio = Date.now();
+    ouvinteRegistrado({ isConnected: true, isInternetReachable: true });
+    let watchdog;
+    let resultado;
+    try {
+      resultado = await Promise.race([
+        syncFinalizada,
+        new Promise((_, reject) => {
+          watchdog = setTimeout(
+            () => reject(new Error('Sincronização demorou mais de 1 segundo após reconectar.')),
+            1000
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(watchdog);
+    }
+
+    assert.ok(Date.now() - inicio < 1000);
+    assert.equal(resultado.processadas, 1);
+    assert.equal(db.tabelas.syncQueue.size, 0);
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_reconectado');
+  } finally {
+    cancelar();
+    definirNetInfo(null);
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('logout preserva a fila de A, B não a envia e A a retoma no login seguinte', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioA = 'usr_logout_owner_a';
+  const usuarioB = 'usr_logout_owner_b';
+  const transacao = await salvarTransacaoOffline(usuarioA, {
+    tipo: 'entrada',
+    descricao: 'Preservada após logout',
+    valorParcela: 180,
+  });
+  const fetchOriginal = globalThis.fetch;
+  let chamadasFinanceiras = 0;
+  let proprietarioRecebido = null;
+  globalThis.fetch = async (entrada, opcoes = {}) => {
+    const url = new URL(String(entrada));
+    assert.equal(url.pathname, '/financeiro/transacoes');
+    chamadasFinanceiras++;
+    const payload = JSON.parse(opcoes.body);
+    proprietarioRecebido = payload.usuarioId;
+    return new Response(JSON.stringify({
+      sucesso: true,
+      lancamento: { id: 'remoto_logout_owner_a' },
+    }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  try {
+    await definirUsuarioSync(usuarioA);
+    await limparSessao();
+    const linhaFila = db.tabelas.syncQueue.get(`sync_${transacao.id}`);
+    assert.equal(linhaFila.status, 'PENDENTE');
+    assert.equal((await obterTransacaoOffline(transacao.id)).status_sync, 'PENDENTE');
+
+    await definirUsuarioSync(usuarioB);
+    const resultadoB = await sincronizarOperacoesDaSessaoAtual('login_success');
+    assert.equal(resultadoB.processadas, 0);
+    assert.equal(chamadasFinanceiras, 0);
+    assert.equal(db.tabelas.syncQueue.size, 1);
+
+    await definirUsuarioSync(usuarioA);
+    const resultadoA = await sincronizarOperacoesDaSessaoAtual('login_success');
+    assert.equal(resultadoA.processadas, 1);
+    assert.equal(chamadasFinanceiras, 1);
+    assert.equal(proprietarioRecebido, usuarioA);
+    assert.equal(db.tabelas.syncQueue.size, 0);
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_logout_owner_a');
+  } finally {
+    await limparSessao();
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('logout durante envio mantém pendência e impede repetição com outra conta', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioA = 'usr_logout_inflight_a';
+  const usuarioB = 'usr_logout_inflight_b';
+  const transacao = await salvarTransacaoOffline(usuarioA, {
+    tipo: 'saida',
+    descricao: 'Logout durante envio',
+    valorParcela: 90,
+  });
+  await definirUsuarioSync(usuarioA);
+
+  let iniciarRequisicao;
+  let responderRequisicao;
+  const requisicaoIniciada = new Promise((resolve) => { iniciarRequisicao = resolve; });
+  const respostaPendente = new Promise((resolve) => { responderRequisicao = resolve; });
+  const fetchOriginal = globalThis.fetch;
+  const proprietariosRecebidos = [];
+  let respostaAposLogout = false;
+  globalThis.fetch = async (entrada, opcoes = {}) => {
+    const url = new URL(String(entrada));
+    assert.equal(url.pathname, '/financeiro/transacoes');
+    const claims = JSON.parse(Buffer.from(opcoes.headers.Authorization.split('.')[1], 'base64url').toString());
+    proprietariosRecebidos.push(claims.sub);
+    if (!respostaAposLogout) {
+      iniciarRequisicao();
+      return respostaPendente;
+    }
+    return new Response(JSON.stringify({
+      sucesso: true,
+      lancamento: { id: 'remoto_logout_inflight_a' },
+    }), { status: 201, headers: { 'Content-Type': 'application/json' } });
+  };
+
+  try {
+    const envio = sincronizarOperacoesDaSessaoAtual('network_reconnect');
+    await requisicaoIniciada;
+    await limparSessao();
+    await definirUsuarioSync(usuarioB);
+    const tentativaB = await sincronizarOperacoesDaSessaoAtual('login_success');
+    assert.equal(tentativaB.motivo, 'ocupado');
+    responderRequisicao(new Response(JSON.stringify({ erro: 'sessão encerrada' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    }));
+
+    await envio;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(db.tabelas.syncQueue.get(`sync_${transacao.id}`).status, 'PENDENTE');
+    assert.equal((await obterTransacaoOffline(transacao.id)).status_sync, 'AGUARDANDO_AUTENTICACAO');
+    assert.deepEqual(proprietariosRecebidos, [usuarioA]);
+
+    await definirUsuarioSync(usuarioA);
+    respostaAposLogout = true;
+    const retomada = await sincronizarOperacoesDaSessaoAtual('login_success');
+    assert.equal(retomada.processadas, 1);
+    assert.deepEqual(proprietariosRecebidos, [usuarioA, usuarioA]);
+    assert.equal(db.tabelas.syncQueue.size, 0);
+  } finally {
+    await limparSessao();
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('falha recuperável é repetida automaticamente com backoff enquanto a conexão permanece ativa', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_retry_backoff';
+  await definirUsuarioSync(usuarioId);
+  const transacao = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'entrada',
+    descricao: 'Retentativa automática',
+    valorParcela: 210,
+  });
+  let ouvinteRegistrado = null;
+  const mockNetInfo = {
+    addEventListener(fn) {
+      ouvinteRegistrado = fn;
+      return () => {};
+    },
+  };
+  let iniciarRetentativa;
+  const retentativaIniciada = new Promise((resolve) => { iniciarRetentativa = resolve; });
+  const fetchOriginal = globalThis.fetch;
+  let chamadas = 0;
+  globalThis.fetch = async () => {
+    chamadas++;
+    if (chamadas === 1) {
+      return new Response(JSON.stringify({ sucesso: false, mensagem: 'Backend indisponível' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    iniciarRetentativa();
+    return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'remoto_retry_backoff' } }), {
       status: 201,
       headers: { 'Content-Type': 'application/json' },
     });
@@ -702,15 +889,119 @@ test('reconexão dispara sincronização da sessão atual sem descartar a fila',
   try {
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.equal(typeof ouvinteRegistrado, 'function');
-    ouvinteRegistrado({ isConnected: false, isInternetReachable: false });
+    const inicio = Date.now();
     ouvinteRegistrado({ isConnected: true, isInternetReachable: true });
-    await new Promise((resolve) => setTimeout(resolve, 1700));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(chamadas, 1);
+    assert.equal(db.tabelas.syncQueue.has(`sync_${transacao.id}`), true);
 
+    let watchdog;
+    try {
+      await Promise.race([
+        retentativaIniciada,
+        new Promise((_, reject) => {
+          watchdog = setTimeout(() => reject(new Error('Retentativa automática não ocorreu.')), 5000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(watchdog);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.ok(Date.now() - inicio >= 900);
+    assert.equal(chamadas, 2);
     assert.equal(db.tabelas.syncQueue.size, 0);
-    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_reconectado');
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_retry_backoff');
   } finally {
     cancelar();
     definirNetInfo(null);
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('uma falha individual não impede processar as demais operações pendentes', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_multiple_pending';
+  await definirUsuarioSync(usuarioId);
+  const primeira = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'entrada',
+    descricao: 'Falha isolada',
+    valorParcela: 50,
+  });
+  const segunda = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'saida',
+    descricao: 'Deve continuar',
+    valorParcela: 25,
+  });
+  const fetchOriginal = globalThis.fetch;
+  let chamadas = 0;
+  globalThis.fetch = async (_entrada, opcoes = {}) => {
+    chamadas++;
+    const payload = JSON.parse(opcoes.body);
+    if (payload.idLocal === primeira.id) {
+      return new Response(JSON.stringify({ sucesso: false, mensagem: 'Backend indisponível' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ sucesso: true, lancamento: { id: 'remoto_segunda' } }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const resultado = await sincronizarOperacoes(usuarioId);
+    assert.equal(resultado.processadas, 1);
+    assert.equal(chamadas, 2);
+    assert.equal(db.tabelas.syncQueue.has(`sync_${primeira.id}`), true);
+    assert.equal(db.tabelas.syncQueue.has(`sync_${segunda.id}`), false);
+    assert.equal((await obterTransacaoOffline(segunda.id)).id_remoto, 'remoto_segunda');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('resposta perdida após gravação remota é retomada pelo mesmo id_local sem duplicar', async () => {
+  const db = criarBancoMemoria();
+  definirInstanciaBanco(db);
+  const usuarioId = 'usr_idempotent_lost_response';
+  await definirUsuarioSync(usuarioId);
+  const transacao = await salvarTransacaoOffline(usuarioId, {
+    tipo: 'entrada',
+    descricao: 'Resposta perdida',
+    valorParcela: 120,
+  });
+  const fetchOriginal = globalThis.fetch;
+  const registrosRemotos = new Map();
+  let chamadas = 0;
+  globalThis.fetch = async (_entrada, opcoes = {}) => {
+    chamadas++;
+    const payload = JSON.parse(opcoes.body);
+    let remoto = registrosRemotos.get(payload.idLocal);
+    if (!remoto) {
+      remoto = { id: 'remoto_idempotente_1' };
+      registrosRemotos.set(payload.idLocal, remoto);
+    }
+    if (chamadas === 1) throw new TypeError('Network request failed');
+    return new Response(JSON.stringify({ sucesso: true, lancamento: remoto }), {
+      status: 201,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const primeiraTentativa = await sincronizarOperacoes(usuarioId);
+    assert.equal(primeiraTentativa.processadas, 0);
+    assert.equal(db.tabelas.syncQueue.size, 1);
+    const segundaTentativa = await sincronizarOperacoes(usuarioId);
+    assert.equal(segundaTentativa.processadas, 1);
+    assert.equal(chamadas, 2);
+    assert.equal(registrosRemotos.size, 1);
+    assert.equal(db.tabelas.syncQueue.size, 0);
+    assert.equal((await obterTransacaoOffline(transacao.id)).id_remoto, 'remoto_idempotente_1');
+  } finally {
     globalThis.fetch = fetchOriginal;
   }
 });

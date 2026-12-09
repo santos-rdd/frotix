@@ -48,6 +48,7 @@ async function obterLocalAuthentication() {
 }
 
 export async function salvarToken(token) {
+  versaoSessao += 1;
   tokenAtual = token || null;
   const secureStore = await obterSecureStore();
   if (token) {
@@ -364,6 +365,8 @@ async function fetchComToken(caminho, opcoes, token) {
 export async function apiFetch(caminho, opcoes = {}) {
   const {
     naoRenovarSessao = false,
+    expectedUserId,
+    timeoutMs,
     onHttpResponse,
     onTransportError,
     ...fetchOptions
@@ -380,8 +383,17 @@ export async function apiFetch(caminho, opcoes = {}) {
     }
   };
   const requisitar = async (token) => {
+    let timeoutId;
     try {
-      const resposta = await fetchComToken(caminho, fetchOptions, token);
+      const controller = Number.isFinite(timeoutMs) && timeoutMs > 0 &&
+        typeof AbortController !== 'undefined'
+        ? new AbortController()
+        : null;
+      if (controller) timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      const opcoesRequisicao = controller
+        ? { ...fetchOptions, signal: fetchOptions.signal || controller.signal }
+        : fetchOptions;
+      const resposta = await fetchComToken(caminho, opcoesRequisicao, token);
       await notificar(onHttpResponse, {
         statusHttp: resposta.status,
         metodo: fetchOptions.method || 'GET',
@@ -396,24 +408,49 @@ export async function apiFetch(caminho, opcoes = {}) {
         rota: caminho.split('?')[0],
       });
       throw error;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   };
+  const versaoRequisicao = versaoSessao;
   const token = await carregarToken();
+  if (versaoSessao !== versaoRequisicao) {
+    const erro = new Error('A sessão mudou antes do envio da requisição.');
+    erro.status = expectedUserId ? 403 : 409;
+    erro.codigo = expectedUserId ? 'USUARIO_DIVERGENTE' : 'SESSAO_ALTERADA';
+    throw erro;
+  }
+  if (expectedUserId && String(decodificarToken(token)?.sub || '') !== String(expectedUserId)) {
+    const erro = new Error('A operação pertence a outra sessão.');
+    erro.status = 403;
+    erro.codigo = 'USUARIO_DIVERGENTE';
+    throw erro;
+  }
   const resposta = await requisitar(token);
   if (resposta.status !== 401 || !token || naoRenovarSessao || logoutEmAndamento) {
     return resposta;
   }
+  if (versaoSessao !== versaoRequisicao) return resposta;
 
   const tokenAtualizado = await carregarToken();
+  if (versaoSessao !== versaoRequisicao) return resposta;
   if (tokenAtualizado && tokenAtualizado !== token) {
+    if (expectedUserId && String(decodificarToken(tokenAtualizado)?.sub || '') !== String(expectedUserId)) {
+      return resposta;
+    }
     return requisitar(tokenAtualizado);
   }
 
   const refreshToken = await carregarRefreshToken();
   if (!refreshToken) return resposta;
 
-  const renovacao = await renovarComRefreshToken(refreshToken);
+  if (versaoSessao !== versaoRequisicao) return resposta;
+  const renovacao = await renovarComRefreshToken(refreshToken, versaoRequisicao);
   if (renovacao.status !== 'success') return resposta;
+  if (versaoSessao !== versaoRequisicao) return resposta;
+  if (expectedUserId && String(decodificarToken(renovacao.token)?.sub || '') !== String(expectedUserId)) {
+    return resposta;
+  }
   return requisitar(renovacao.token);
 }
 
@@ -423,6 +460,7 @@ export async function apiJson(caminho, opcoes = {}) {
   try {
     resposta = await apiFetch(caminho, opcoes);
   } catch (causa) {
+    if (Number.isInteger(causa?.status)) throw causa;
     const erro = new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
     erro.status = null;
     erro.codigo = causa?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';

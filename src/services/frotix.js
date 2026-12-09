@@ -49,6 +49,8 @@ export const desativarUsuario = (id) => apiJson(`/usuarios/${id}`, { method: 'DE
 export const registrarTransacao = (dados, diagnostico = {}) => apiJson('/financeiro/transacoes', {
   method: 'POST',
   body: dados,
+  expectedUserId: diagnostico.expectedUserId,
+  timeoutMs: diagnostico.timeoutMs,
   headers: diagnostico.correlationId
     ? { 'X-Correlation-ID': diagnostico.correlationId }
     : undefined,
@@ -74,6 +76,8 @@ export async function enviarComprovante(arquivo, idLancamento, usuarioId, diagno
     resposta = await apiFetch('/comprovantes/upload', {
       method: 'POST',
       body: form,
+      expectedUserId: diagnostico.expectedUserId || usuarioId,
+      timeoutMs: diagnostico.timeoutMs,
       headers: diagnostico.correlationId
         ? { 'X-Correlation-ID': diagnostico.correlationId }
         : undefined,
@@ -81,6 +85,7 @@ export async function enviarComprovante(arquivo, idLancamento, usuarioId, diagno
       onTransportError: diagnostico.onTransportError,
     });
   } catch (causa) {
+    if (Number.isInteger(causa?.status)) throw causa;
     const erro = new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
     erro.status = null;
     erro.codigo = causa?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
