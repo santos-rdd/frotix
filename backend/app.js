@@ -7,19 +7,43 @@ import frotaRoutes from './routes/frotaRoutes.js';
 import comprovantesRoutes from './routes/comprovantesRoutes.js';
 import { categoriasRoutes, formasRoutes, usuariosRoutes } from './routes/cadastrosRoutes.js';
 import financialRoutes from './routes/financialRoutes.js';
+import { randomUUID } from 'node:crypto';
+import { logSyncDiagnostic } from './services/syncDiagnosticLogger.js';
 
 
 const app = express();
 
 
 app.use((req, res, next) => {
-    console.log(`[HTTP IN] ${req.method} ${req.originalUrl}`);
+    const recebido = String(req.headers['x-correlation-id'] || '');
+    const correlationId = /^[A-Za-z0-9._:-]{1,64}$/.test(recebido)
+        ? recebido
+        : randomUUID();
+    req.syncCorrelationId = correlationId;
+    res.setHeader('X-Correlation-ID', correlationId);
 
-    res.on('finish', () => {
-        console.log(
-            `[HTTP OUT] ${req.method} ${req.originalUrl} -> ${res.statusCode}`
-        );
-    });
+    const rotaSincronizacao = req.method === 'GET' && req.path === '/' ||
+        req.method === 'POST' && ['/financeiro/transacoes', '/comprovantes/upload'].includes(req.path);
+    if (rotaSincronizacao) {
+        const iniciadoEm = Date.now();
+        logSyncDiagnostic('http_request_received', {
+            correlationId,
+            method: req.method,
+            route: req.path,
+        });
+
+        res.on('finish', () => {
+            logSyncDiagnostic('http_response_finished', {
+                correlationId,
+                idLocal: req.body?.idLocal,
+                usuarioId: req.usuario?.id,
+                method: req.method,
+                route: req.path,
+                httpStatus: res.statusCode,
+                details: { duracaoMs: Date.now() - iniciadoEm },
+            });
+        });
+    }
 
     next();
 });
@@ -28,7 +52,7 @@ app.use((req, res, next) => {
 app.use((req, res, next) => {
     res.header('Access-Control-Allow-Origin', '*');
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Correlation-ID');
     if (req.method === 'OPTIONS') {
         return res.sendStatus(204);
     }
@@ -62,7 +86,16 @@ app.use((err, req, res, next) => {
     const msg = err.code === 'LIMIT_FILE_SIZE' ? 'O arquivo passa de 10 MB.' : 'Arquivo inválido.';
     return res.status(400).json({ sucesso: false, erro: msg });
   }
-  console.error('Erro não tratado:', err);
+  logSyncDiagnostic('http_unhandled_error', {
+    correlationId: req.syncCorrelationId,
+    idLocal: req.body?.idLocal,
+    usuarioId: req.usuario?.id,
+    method: req.method,
+    route: req.path,
+    httpStatus: 500,
+    stage: 'express_error_handler',
+    errorCode: err?.code || err?.name,
+  });
   return res.status(500).json({ sucesso: false, erro: 'Erro interno no servidor.' });
 });
 

@@ -46,12 +46,20 @@ export const reenviarConfirmacao = (email) => post('/auth/reenviar-confirmacao',
 export const atualizarUsuario = async (id, dados) => (await apiJson(`/usuarios/${id}`, { method: 'PUT', body: dados })).usuario;
 export const desativarUsuario = (id) => apiJson(`/usuarios/${id}`, { method: 'DELETE' });
 
-export const registrarTransacao = (dados) => post('/financeiro/transacoes', dados);
+export const registrarTransacao = (dados, diagnostico = {}) => apiJson('/financeiro/transacoes', {
+  method: 'POST',
+  body: dados,
+  headers: diagnostico.correlationId
+    ? { 'X-Correlation-ID': diagnostico.correlationId }
+    : undefined,
+  onHttpResponse: diagnostico.onHttpResponse,
+  onTransportError: diagnostico.onTransportError,
+});
 export const listarLancamentos = (filtros) => apiJson(`/financeiro/lancamentos${query(filtros)}`);
 export const listarDividas = () => apiJson('/financeiro/dividas');
 export const detalharDivida = (id) => apiJson(`/financeiro/dividas/${encodeURIComponent(id)}`);
 
-export async function enviarComprovante(arquivo, idLancamento, usuarioId) {
+export async function enviarComprovante(arquivo, idLancamento, usuarioId, diagnostico = {}) {
   const nome = arquivo.name || arquivo.fileName || arquivo.uri.split('/').pop() || 'comprovante.jpg';
   const extensao = (/\.(\w+)$/.exec(nome)?.[1] || 'jpg').toLowerCase();
   const tipos = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic', pdf: 'application/pdf' };
@@ -63,10 +71,22 @@ export async function enviarComprovante(arquivo, idLancamento, usuarioId) {
 
   let resposta;
   try {
-    resposta = await apiFetch('/comprovantes/upload', { method: 'POST', body: form });
-  } catch {
+    resposta = await apiFetch('/comprovantes/upload', {
+      method: 'POST',
+      body: form,
+      headers: diagnostico.correlationId
+        ? { 'X-Correlation-ID': diagnostico.correlationId }
+        : undefined,
+      onHttpResponse: diagnostico.onHttpResponse,
+      onTransportError: diagnostico.onTransportError,
+    });
+  } catch (causa) {
     const erro = new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
     erro.status = null;
+    erro.codigo = causa?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
+    erro.nomeCausaTecnica = /^[A-Za-z0-9_.-]{1,48}$/.test(String(causa?.name || ''))
+      ? causa.name
+      : 'Error';
     throw erro;
   }
   const json = await resposta.json().catch(() => ({}));

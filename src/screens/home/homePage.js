@@ -88,7 +88,7 @@ function HomePageOutrosPerfis({ navigation, route }) {
 
   useFocusEffect(useCallback(() => { carregarFormas(); }, [carregarFormas]));
   useFocusEffect(useCallback(() => {
-    sincronizarOperacoesDaSessaoAtual().catch((erro) => {
+    sincronizarOperacoesDaSessaoAtual('home_focus').catch((erro) => {
       console.error('Não foi possível sincronizar operações ao abrir a tela inicial:', erro);
     });
   }, []));

@@ -61,8 +61,8 @@
     "backend": "node --watch ./backend/server.js",
     "backend:dev": "node --watch ./backend/devServer.js",
     "test:backend": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js backend/tests/supabaseServiceRoleKey.test.js",
-    "test:offline": "node --test --experimental-test-module-mocks backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js",
-    "test": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js backend/tests/supabaseServiceRoleKey.test.js backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js tests/navigationPermissions.test.js tests/loginBackNavigation.test.js tests/authSession.test.js tests/detalhesRota.test.js tests/transactionValidation.test.js tests/odometerValidation.test.js tests/greeting.test.js tests/mapCameraService.test.js tests/mapTilesService.test.js tests/roteamentoService.test.js tests/relatorioExport.test.js tests/apiConfig.test.js"
+    "test:offline": "node --test --experimental-test-module-mocks backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js tests/syncDiagnostics.test.js",
+    "test": "node --test --experimental-test-module-mocks backend/tests/api.test.js backend/tests/gpsRetention.test.js backend/tests/supabaseServiceRoleKey.test.js backend/tests/offlineSync.test.js tests/rastreamentoGps.test.js tests/syncDiagnostics.test.js tests/navigationPermissions.test.js tests/loginBackNavigation.test.js tests/authSession.test.js tests/detalhesRota.test.js tests/transactionValidation.test.js tests/odometerValidation.test.js tests/greeting.test.js tests/mapCameraService.test.js tests/mapTilesService.test.js tests/roteamentoService.test.js tests/relatorioExport.test.js tests/apiConfig.test.js"
   },
   "expo": {
     "autolinking": {

@@ -90,9 +90,10 @@ const T = {
   admin2: token(ADMIN_2, 1),
 };
 
-async function chamar(metodo, caminho, { token: tk, corpo, form } = {}) {
+async function chamar(metodo, caminho, { token: tk, corpo, form, correlationId } = {}) {
   const headers = {};
   if (tk) headers.Authorization = `Bearer ${tk}`;
+  if (correlationId) headers['X-Correlation-ID'] = correlationId;
   let body;
   if (form) body = form;
   else if (corpo !== undefined) {
@@ -100,7 +101,11 @@ async function chamar(metodo, caminho, { token: tk, corpo, form } = {}) {
     body = JSON.stringify(corpo);
   }
   const r = await fetch(`${base}${caminho}`, { method: metodo, headers, body });
-  return { status: r.status, json: await r.json().catch(() => null) };
+  return {
+    status: r.status,
+    json: await r.json().catch(() => null),
+    correlationId: r.headers.get('x-correlation-id'),
+  };
 }
 
 async function enviarComprovanteTeste(tk) {
@@ -147,6 +152,33 @@ test('rotas protegidas recusam pedido sem token (C2)', async () => {
     const r = await chamar(m, c);
     assert.equal(r.status, 401, `${m} ${c}`);
   }
+});
+
+test('backend devolve o identificador de correlação recebido', async () => {
+  const resposta = await chamar('GET', '/', { correlationId: 'tx_local_diagnostico' });
+  assert.equal(resposta.status, 200);
+  assert.equal(resposta.correlationId, 'tx_local_diagnostico');
+});
+
+test('diagnóstico HTTP registra apenas o probe e as rotas de sincronização financeira', async () => {
+  const logs = [];
+  const consoleLogOriginal = console.log;
+  console.log = (...valores) => logs.push(valores.join(' '));
+  try {
+    await chamar('GET', '/', { correlationId: 'probe_diagnostico' });
+    await chamar('GET', '/auth/rota-inexistente');
+  } finally {
+    console.log = consoleLogOriginal;
+  }
+
+  const eventos = logs
+    .filter((linha) => linha.includes('"component":"financial-sync"'))
+    .map((linha) => JSON.parse(linha));
+  assert.deepEqual(eventos.map((evento) => evento.event), [
+    'http_request_received',
+    'http_response_finished',
+  ]);
+  assert.equal(eventos.every((evento) => evento.correlationId === 'probe_diagnostico'), true);
 });
 
 test('token adulterado é recusado', async () => {

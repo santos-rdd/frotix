@@ -362,16 +362,51 @@ async function fetchComToken(caminho, opcoes, token) {
 
 
 export async function apiFetch(caminho, opcoes = {}) {
-  const { naoRenovarSessao = false, ...fetchOptions } = opcoes;
+  const {
+    naoRenovarSessao = false,
+    onHttpResponse,
+    onTransportError,
+    ...fetchOptions
+  } = opcoes;
+  const notificar = async (callback, dados) => {
+    if (typeof callback !== 'function') return;
+    try {
+      await callback(dados);
+    } catch (error) {
+      console.error('Não foi possível registrar diagnóstico HTTP:', {
+        nome: error?.name || 'Error',
+        codigo: error?.code || null,
+      });
+    }
+  };
+  const requisitar = async (token) => {
+    try {
+      const resposta = await fetchComToken(caminho, fetchOptions, token);
+      await notificar(onHttpResponse, {
+        statusHttp: resposta.status,
+        metodo: fetchOptions.method || 'GET',
+        rota: caminho.split('?')[0],
+      });
+      return resposta;
+    } catch (error) {
+      await notificar(onTransportError, {
+        nome: error?.name || 'Error',
+        codigo: typeof error?.code === 'string' ? error.code : null,
+        metodo: fetchOptions.method || 'GET',
+        rota: caminho.split('?')[0],
+      });
+      throw error;
+    }
+  };
   const token = await carregarToken();
-  const resposta = await fetchComToken(caminho, fetchOptions, token);
+  const resposta = await requisitar(token);
   if (resposta.status !== 401 || !token || naoRenovarSessao || logoutEmAndamento) {
     return resposta;
   }
 
   const tokenAtualizado = await carregarToken();
   if (tokenAtualizado && tokenAtualizado !== token) {
-    return fetchComToken(caminho, fetchOptions, tokenAtualizado);
+    return requisitar(tokenAtualizado);
   }
 
   const refreshToken = await carregarRefreshToken();
@@ -379,7 +414,7 @@ export async function apiFetch(caminho, opcoes = {}) {
 
   const renovacao = await renovarComRefreshToken(refreshToken);
   if (renovacao.status !== 'success') return resposta;
-  return fetchComToken(caminho, fetchOptions, renovacao.token);
+  return requisitar(renovacao.token);
 }
 
 
@@ -387,12 +422,21 @@ export async function apiJson(caminho, opcoes = {}) {
   let resposta;
   try {
     resposta = await apiFetch(caminho, opcoes);
-  } catch {
+  } catch (causa) {
     const erro = new Error('Sem conexão com o servidor. Verifique a internet e tente de novo.');
     erro.status = null;
+    erro.codigo = causa?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR';
+    erro.nomeCausaTecnica = /^[A-Za-z0-9_.-]{1,48}$/.test(String(causa?.name || ''))
+      ? causa.name
+      : 'Error';
     throw erro;
   }
-  const json = await resposta.json().catch(() => ({}));
+  let json;
+  try {
+    json = await resposta.json();
+  } catch {
+    json = {};
+  }
   if (!resposta.ok || json.sucesso === false) {
     const erro = new Error(json.erro || json.error || json.mensagem || `Erro ${resposta.status} no servidor.`);
     erro.status = resposta.status;

@@ -62,6 +62,7 @@ import {
   recuperarOperacoesInterrompidas,
   sincronizarOperacoes,
   sincronizarOperacoesDaSessaoAtual,
+  verificarDisponibilidadeBackend,
 } from '../../src/services/syncService.js';
 import { assinarSincronizacaoFinanceira } from '../../src/services/financialSyncEvents.js';
 import {
@@ -618,6 +619,27 @@ test('obterIdRemoto resolve mapeamentos sob alias transacoes e lancamentos inter
 
   const remotoViaLancamentos = await obterIdRemoto(db, 'lancamentos', 'tx_loc_1');
   assert.equal(remotoViaLancamentos, 'tx_rem_999');
+});
+
+test('falha ao registrar o probe não transforma resposta HTTP válida em indisponibilidade', async () => {
+  const fetchOriginal = global.fetch;
+  const erroOriginal = console.error;
+  let chamadasDiagnostico = 0;
+  global.fetch = async () => ({ ok: true, status: 200 });
+  console.error = () => {};
+
+  try {
+    const disponivel = await verificarDisponibilidadeBackend(async () => {
+      chamadasDiagnostico++;
+      throw new Error('Falha simulada ao persistir diagnóstico');
+    }, 'probe_diagnostico');
+
+    assert.equal(disponivel, true);
+    assert.equal(chamadasDiagnostico, 1);
+  } finally {
+    global.fetch = fetchOriginal;
+    console.error = erroOriginal;
+  }
 });
 
 test('monitor de conectividade: inscrição, disparo e cancelamento limpo', async () => {

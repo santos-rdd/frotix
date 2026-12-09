@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { SessionStoreError, validarSessaoFrotix } from '../services/sessionService.js';
+import { logSyncDiagnostic } from '../services/syncDiagnosticLogger.js';
 
 
 export const PERFIS = { ADMIN: 1, GESTOR: 2, FINANCEIRO: 3, MOTORISTA: 4 };
@@ -100,7 +101,14 @@ async function autenticarRequisicao(req, res, next, somenteRevogacao = false) {
     return next();
   } catch (erro) {
     if (!(erro instanceof SessionStoreError)) {
-      console.error('Erro inesperado ao validar a sessão:', erro);
+      logSyncDiagnostic('session_validation_error', {
+        correlationId: req.syncCorrelationId,
+        method: req.method,
+        route: req.path,
+        httpStatus: 503,
+        errorCode: erro?.code || erro?.name,
+        stage: 'session_validation',
+      });
     }
     return res.status(503).json({
       sucesso: false,

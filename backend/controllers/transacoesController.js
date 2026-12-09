@@ -7,6 +7,7 @@ import {
   totalDividaEmCentavos,
   valorParaCentavos,
 } from '../../shared/financialRules.js';
+import { correlationIdDaRequisicao, logSyncDiagnostic } from '../services/syncDiagnosticLogger.js';
 
 const MESES = [
   'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
@@ -253,9 +254,22 @@ async function complementarAnexosLancamentoExistente(lancamento, usuarioId, anex
 }
 
 const cadastrarTransacao = async (req, res) => {
+  let etapa = 'validar_identidade';
+  const idLocalRecebido = req.body?.idLocal;
+  const logSync = (evento, dados = {}) => logSyncDiagnostic(evento, {
+    correlationId: correlationIdDaRequisicao(req),
+    idLocal: idLocalRecebido,
+    usuarioId: req.usuario?.id,
+    method: req.method,
+    route: req.path,
+    stage: etapa,
+    ...dados,
+  });
+
   try {
     const usuarioIdEnviado = req.body?.usuarioId || req.body?.id_usuario;
     if (usuarioIdEnviado && String(usuarioIdEnviado) !== String(req.usuario.id)) {
+      logSync('identity_rejected', { httpStatus: 403, errorCode: 'USUARIO_DIVERGENTE' });
       return res.status(403).json({
         sucesso: false,
         codigo: 'USUARIO_DIVERGENTE',
@@ -305,6 +319,7 @@ const cadastrarTransacao = async (req, res) => {
     }
 
     const usuarioId = req.usuario.id;
+    etapa = 'validar_anexos';
     const anexosValidados = await validarAnexosRemotos(anexos, usuarioId);
     if (!anexosValidados) {
       return res.status(400).json({ sucesso: false, mensagem: 'Um ou mais anexos não existem no armazenamento autorizado.' });
@@ -363,6 +378,7 @@ const cadastrarTransacao = async (req, res) => {
       }
 
       if (idLocal) {
+        etapa = 'idempotency_lookup_financing';
         const { data: existente, error: erroBuscaFinanciamento } = await supabase
           .from('financiamentos')
           .select('id')
@@ -372,6 +388,7 @@ const cadastrarTransacao = async (req, res) => {
         if (erroBuscaFinanciamento) throw erroBuscaFinanciamento;
 
         if (existente) {
+          logSync('supabase_existing_record', { remoteId: existente.id });
           await vincularComprovantesDivida(existente.id, usuarioId, anexosValidados);
           return res.status(200).json({
             sucesso: true,
@@ -403,6 +420,8 @@ const cadastrarTransacao = async (req, res) => {
 
       if (typeof supabase.rpc === 'function') {
         try {
+          etapa = 'rpc_financing_insert';
+          logSync('supabase_write_started');
           const { data: rpcResp, error: erroRpc } = await supabase.rpc('cadastrar_financiamento_com_parcelas', {
             p_id_usuario: usuarioId,
             p_descricao: descricao,
@@ -420,6 +439,7 @@ const cadastrarTransacao = async (req, res) => {
           });
 
           if (!erroRpc && rpcResp) {
+            logSync('supabase_write_confirmed', { remoteId: rpcResp.financiamentoId });
             await vincularComprovantesDivida(rpcResp.financiamentoId, usuarioId, anexosValidados);
             const statusHttp = rpcResp.jaExistente ? 200 : 201;
             return res.status(statusHttp).json({
@@ -436,11 +456,13 @@ const cadastrarTransacao = async (req, res) => {
           if (!funcaoNaoExiste && erroRpc) {
             throw erroRpc;
           }
+          if (funcaoNaoExiste) logSync('supabase_rpc_unavailable', { errorCode: codigoErro });
         } catch (eRpc) {
           const codigoErro = eRpc?.code;
           const msgErro = eRpc?.message || '';
           const funcaoNaoExiste = codigoErro === '42883' || codigoErro === 'PGRST202' || /function.*does not exist/i.test(msgErro);
           if (!funcaoNaoExiste) throw eRpc;
+          logSync('supabase_rpc_unavailable', { errorCode: codigoErro });
         }
       }
 
@@ -459,6 +481,8 @@ const cadastrarTransacao = async (req, res) => {
         ...(idLocal ? { id_local: String(idLocal) } : {})
       };
 
+      etapa = 'financing_insert';
+      logSync('supabase_write_started');
       let { data: financiamentoCriado, error: erroFinanciamento } = await supabase
         .from('financiamentos')
         .insert([payloadFinanciamento])
@@ -487,6 +511,7 @@ const cadastrarTransacao = async (req, res) => {
       if (erroFinanciamento) throw erroFinanciamento;
 
       const financiamentoId = financiamentoCriado.id;
+      logSync('supabase_financing_insert_confirmed', { remoteId: financiamentoId });
       const parcelasArray = [];
       const dataBase = new Date(`${primeiraDataValida}T12:00:00`);
 
@@ -511,6 +536,8 @@ const cadastrarTransacao = async (req, res) => {
         dataBase.setMonth(dataBase.getMonth() + 1);
       }
 
+      etapa = 'installments_insert';
+      logSync('supabase_write_started', { details: { quantidadeParcelas: parcelasArray.length } });
       const { error: erroParcelas } = await supabase
         .from('lancamentos_financeiros')
         .insert(parcelasArray);
@@ -520,6 +547,7 @@ const cadastrarTransacao = async (req, res) => {
         throw erroParcelas;
       }
 
+      logSync('supabase_installments_insert_confirmed', { remoteId: financiamentoId });
       return res.status(201).json({
         sucesso: true,
         mensagem: 'Dívida e parcelas cadastradas com sucesso!',
@@ -530,6 +558,7 @@ const cadastrarTransacao = async (req, res) => {
     const status = estadoOuStatus ? String(estadoOuStatus).toUpperCase() : 'PAGO';
 
     if (idLocal) {
+      etapa = 'idempotency_lookup_transaction';
       const { data: existente, error: erroBuscaLancamento } = await supabase
         .from('lancamentos_financeiros')
         .select('*')
@@ -539,6 +568,7 @@ const cadastrarTransacao = async (req, res) => {
       if (erroBuscaLancamento) throw erroBuscaLancamento;
 
       if (existente) {
+        logSync('supabase_existing_record', { remoteId: existente.id });
         const lancamentoExistente = await complementarAnexosLancamentoExistente(
           existente,
           usuarioId,
@@ -571,6 +601,8 @@ const cadastrarTransacao = async (req, res) => {
       ...(idLocal ? { id_local: String(idLocal) } : {})
     };
 
+    etapa = 'transaction_insert';
+    logSync('supabase_write_started');
     let { data: lancamentoCriado, error: erroLancamento } = await supabase
       .from('lancamentos_financeiros')
       .insert([payloadLancamento])
@@ -603,13 +635,17 @@ const cadastrarTransacao = async (req, res) => {
 
     if (erroLancamento) throw erroLancamento;
 
+    logSync('supabase_write_confirmed', { remoteId: lancamentoCriado.id });
     return res.status(201).json({
       sucesso: true,
       mensagem: `${tipoTransacao === 'ENTRADA' ? 'Entrada' : 'Saída'} cadastrada com sucesso!`,
       lancamento: lancamentoCriado
     });
   } catch (error) {
-    console.error('Erro ao cadastrar transação:', error);
+    logSync('supabase_or_controller_error', {
+      httpStatus: 500,
+      errorCode: error?.code || error?.name,
+    });
     return res.status(500).json({
       sucesso: false,
       mensagem: 'Erro interno ao salvar no banco de dados.'

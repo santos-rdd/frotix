@@ -34,6 +34,12 @@ import {
   sincronizarPosicoesGpsPendentes,
 } from './rastreamentoGpsService.js';
 import { notificarSincronizacaoFinanceira } from './financialSyncEvents.js';
+import { registrarEventoDiagnosticoSeguro } from './syncDiagnostics.js';
+import {
+  gerarCorrelationIdSync,
+  hashUsuarioDiagnostico,
+  normalizarCodigoDiagnostico,
+} from '../../shared/syncDiagnostics.js';
 
 let sincronizacaoEmAndamento = false;
 let instanciaNetInfo = null;
@@ -50,18 +56,42 @@ async function carregarNetInfo() {
   return mod.default || mod;
 }
 
-export async function verificarDisponibilidadeBackend() {
+async function notificarResultadoBackend(onDiagnostico, resultado) {
+  if (typeof onDiagnostico !== 'function') return;
+  try {
+    await onDiagnostico(resultado);
+  } catch (error) {
+    console.error('Não foi possível registrar o diagnóstico de conectividade:', {
+      nome: error?.name || 'Error',
+      codigo: error?.code || null,
+    });
+  }
+}
+
+export async function verificarDisponibilidadeBackend(onDiagnostico, correlationId) {
+  let timeoutId;
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = setTimeout(() => controller?.abort(), 3000);
+    timeoutId = setTimeout(() => controller?.abort(), 3000);
     const resposta = await fetch(`${API_URL}/`, {
       method: 'GET',
+      headers: correlationId ? { 'X-Correlation-ID': correlationId } : undefined,
       signal: controller?.signal,
     });
-    clearTimeout(timeoutId);
+    await notificarResultadoBackend(onDiagnostico, {
+      disponivel: resposta.ok,
+      statusHttp: resposta.status,
+    });
     return resposta.ok;
-  } catch {
+  } catch (error) {
+    await notificarResultadoBackend(onDiagnostico, {
+      disponivel: false,
+      codigoErro: error?.name === 'AbortError' ? 'TIMEOUT' : 'NETWORK_ERROR',
+      mensagemTecnica: error?.name === 'AbortError' ? 'TIMEOUT_SEM_RESPOSTA_HTTP' : 'FALHA_DE_REDE',
+    });
     return false;
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
@@ -95,29 +125,109 @@ function erroUsuarioDivergente() {
   return erro;
 }
 
-export async function sincronizarOperacoesDaSessaoAtual() {
-  const idUsuario = await obterIdUsuarioAtual();
-  if (!idUsuario) return { sucesso: false, motivo: 'sessao_indisponivel' };
-  await recuperarOperacoesInterrompidas(idUsuario);
-  return sincronizarOperacoes(idUsuario);
+async function registrarEventoSync(db, evento) {
+  await registrarEventoDiagnosticoSeguro(db, {
+    ...evento,
+    correlationId: evento.correlationId || gerarCorrelationIdSync(),
+    usuarioRef: hashUsuarioDiagnostico(evento.usuarioId),
+    idLocal: evento.idLocal || null,
+    codigoErro: normalizarCodigoDiagnostico(evento.codigoErro),
+    registradaEm: new Date().toISOString(),
+  });
 }
 
-export async function sincronizarOperacoes(usuarioId) {
+async function registrarEventoSyncSemBanco(evento) {
+  try {
+    const db = await abrirBanco();
+    await registrarEventoSync(db, evento);
+  } catch (error) {
+    console.error('Não foi possível registrar o evento de sincronização:', {
+      nome: error?.name || 'Error',
+      codigo: error?.code || null,
+    });
+  }
+}
+
+function mensagemTecnicaDiagnostico(erro) {
+  if (Number.isInteger(erro?.status)) return `HTTP_${erro.status}`;
+  if (erro?.codigo === 'TIMEOUT') return 'TIMEOUT_SEM_RESPOSTA_HTTP';
+  if (erro?.codigo === 'NETWORK_ERROR') {
+    const nome = /^[A-Za-z0-9_.-]{1,48}$/.test(String(erro.nomeCausaTecnica || ''))
+      ? erro.nomeCausaTecnica
+      : 'Error';
+    return `FALHA_DE_REDE_${nome}`;
+  }
+  return normalizarCodigoDiagnostico(erro?.codigo) ||
+    normalizarCodigoDiagnostico(erro?.name) ||
+    'ERRO_CLIENTE';
+}
+
+export async function sincronizarOperacoesDaSessaoAtual(gatilho = 'sessao_atual') {
+  const idUsuario = await obterIdUsuarioAtual();
+  if (!idUsuario) {
+    await registrarEventoSyncSemBanco({
+      evento: 'sync_blocked_no_session',
+      detalhes: { gatilho },
+    });
+    return { sucesso: false, motivo: 'sessao_indisponivel' };
+  }
+  await recuperarOperacoesInterrompidas(idUsuario);
+  return sincronizarOperacoes(idUsuario, gatilho);
+}
+
+export async function sincronizarOperacoes(usuarioId, gatilho = 'explicit') {
+  const idCiclo = gerarCorrelationIdSync();
   if (!usuarioId) {
+    await registrarEventoSyncSemBanco({
+      correlationId: idCiclo,
+      evento: 'sync_blocked_invalid_user',
+      detalhes: { gatilho },
+    });
     return { sucesso: false, motivo: 'usuario_invalido' };
   }
 
   const sessao = await validarSessaoUsuario(usuarioId);
-  if (!sessao.valido) return { sucesso: false, motivo: sessao.motivo };
+  if (!sessao.valido) {
+    await registrarEventoSyncSemBanco({
+      correlationId: idCiclo,
+      evento: 'sync_blocked_identity',
+      usuarioId,
+      mensagemTecnica: sessao.motivo,
+      detalhes: { gatilho },
+    });
+    return { sucesso: false, motivo: sessao.motivo };
+  }
 
   if (sincronizacaoEmAndamento) {
+    await registrarEventoSyncSemBanco({
+      correlationId: idCiclo,
+      evento: 'sync_skipped_busy',
+      usuarioId,
+      detalhes: { gatilho },
+    });
     return { sucesso: false, motivo: 'ocupado' };
   }
 
   sincronizacaoEmAndamento = true;
 
   try {
-    const online = await verificarDisponibilidadeBackend();
+    const db = await abrirBanco();
+    await registrarEventoSync(db, {
+      correlationId: idCiclo,
+      evento: 'sync_started',
+      usuarioId,
+      detalhes: { gatilho },
+    });
+
+    const online = await verificarDisponibilidadeBackend((resultado) => registrarEventoSync(db, {
+      correlationId: idCiclo,
+      evento: 'backend_probe',
+      usuarioId,
+      statusHttp: resultado.statusHttp,
+      codigoErro: resultado.codigoErro,
+      mensagemTecnica: resultado.mensagemTecnica,
+      detalhes: { disponivel: resultado.disponivel },
+    }), idCiclo);
     if (!online) {
       const gps = await sincronizarPosicoesGpsPendentes(usuarioId);
       return {
@@ -127,10 +237,38 @@ export async function sincronizarOperacoes(usuarioId) {
       };
     }
 
-    const db = await abrirBanco();
     const pendencias = await listarOperacoesPendentes(db, usuarioId);
+    const resumoFila = await db.getAllAsync(
+      `SELECT status, COUNT(*) AS quantidade,
+              SUM(CASE WHEN tentativas >= 5 THEN 1 ELSE 0 END) AS tentativas_esgotadas
+       FROM sync_queue WHERE usuario_id = ? GROUP BY status`,
+      [String(usuarioId)]
+    );
+    const outrasIdentidades = await db.getFirstAsync(
+      `SELECT COUNT(*) AS quantidade
+       FROM sync_queue WHERE usuario_id != ?`,
+      [String(usuarioId)]
+    );
+    await registrarEventoSync(db, {
+      correlationId: idCiclo,
+      evento: 'queue_selected',
+      usuarioId,
+      detalhes: {
+        selecionadas: pendencias.length,
+        porStatus: Object.fromEntries(resumoFila.map((item) => [item.status, {
+          quantidade: Number(item.quantidade) || 0,
+          tentativasEsgotadas: Number(item.tentativas_esgotadas) || 0,
+        }])),
+        operacoesDeOutrasIdentidades: Number(outrasIdentidades?.quantidade) || 0,
+      },
+    });
 
     if (pendencias.length === 0) {
+      await registrarEventoSync(db, {
+        correlationId: idCiclo,
+        evento: 'queue_empty_for_session',
+        usuarioId,
+      });
       const gps = await sincronizarPosicoesGpsPendentes(usuarioId);
       return { sucesso: gps.sucesso, processadas: 0, posicoesGps: gps.processadas || 0 };
     }
@@ -138,15 +276,6 @@ export async function sincronizarOperacoes(usuarioId) {
     let processadas = 0;
 
     for (const item of pendencias) {
-      const sessaoAtual = await validarSessaoUsuario(usuarioId);
-      if (!sessaoAtual.valido) {
-        return { sucesso: false, motivo: sessaoAtual.motivo, processadas };
-      }
-
-      if (String(item.usuario_id) !== String(usuarioId)) {
-        return { sucesso: false, motivo: 'operacao_usuario_diferente', processadas };
-      }
-
       let dados;
       try {
         dados = typeof item.dados === 'string' ? JSON.parse(item.dados) : item.dados;
@@ -154,13 +283,61 @@ export async function sincronizarOperacoes(usuarioId) {
         dados = item.dados;
       }
 
-      await marcarOperacaoProcessando(db, item.id);
-      if (item.entidade === 'transacoes') {
-        const idLocal = dados?.idLocal || dados?.id;
-        if (idLocal) await atualizarStatusTransacaoLocal(db, idLocal, 'PENDENTE', null, null);
+      const idLocal = dados?.idLocal || dados?.id ||
+        (item.entidade === 'transacoes' ? String(item.id).replace(/^sync_/, '') : null);
+      const correlationId = gerarCorrelationIdSync(idLocal || item.id);
+      let etapa = 'selecionada_da_fila';
+
+      const sessaoAtual = await validarSessaoUsuario(usuarioId);
+      if (!sessaoAtual.valido) {
+        if (item.entidade === 'transacoes') {
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'identity_blocked_before_send',
+            usuarioId: item.usuario_id,
+            mensagemTecnica: sessaoAtual.motivo,
+          });
+        }
+        return { sucesso: false, motivo: sessaoAtual.motivo, processadas };
+      }
+
+      if (String(item.usuario_id) !== String(usuarioId)) {
+        await registrarEventoSync(db, {
+          correlationId,
+          idLocal,
+          evento: 'queue_owner_mismatch',
+          usuarioId,
+          mensagemTecnica: 'operacao_usuario_diferente',
+        });
+        return { sucesso: false, motivo: 'operacao_usuario_diferente', processadas };
       }
 
       try {
+        if (item.entidade === 'transacoes') {
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'sync_attempt_started',
+            usuarioId: item.usuario_id,
+            detalhes: { statusFila: item.status, tentativasAnteriores: item.tentativas || 0 },
+          });
+        }
+
+        etapa = 'marcar_processando';
+        await marcarOperacaoProcessando(db, item.id);
+        if (item.entidade === 'transacoes' && idLocal) {
+          await atualizarStatusTransacaoLocal(db, idLocal, 'PENDENTE', null, null);
+        }
+        if (item.entidade === 'transacoes') {
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'queue_processing',
+            usuarioId: item.usuario_id,
+          });
+        }
+
         if (item.entidade === 'categorias') {
           if (item.operacao === 'CRIAR') {
             let categoriaRemota = null;
@@ -223,6 +400,7 @@ export async function sincronizarOperacoes(usuarioId) {
             processadas++;
           }
         } else if (item.entidade === 'comprovantes') {
+          etapa = 'preparar_comprovante';
           const idComp = dados.id || dados.idComprovante;
           const compLocal = await obterComprovanteLocal(db, idComp);
 
@@ -270,6 +448,7 @@ export async function sincronizarOperacoes(usuarioId) {
               throw new Error('O lançamento vinculado ainda aguarda sincronização.');
             }
 
+            etapa = 'http_upload_comprovante';
             const caminhoRemoto = await enviarComprovante(
               {
                 uri: compLocal.uri_local,
@@ -277,7 +456,29 @@ export async function sincronizarOperacoes(usuarioId) {
                 mimeType: compLocal.mime_type,
               },
               idLancamentoFinal,
-              usuarioId
+              usuarioId,
+              {
+                correlationId,
+                onHttpResponse: ({ statusHttp, metodo, rota }) => registrarEventoSync(db, {
+                  correlationId,
+                  idLocal: idLancamentoFinal || idComp,
+                  evento: 'http_response',
+                  usuarioId,
+                  statusHttp,
+                  metodo,
+                  rota,
+                }),
+                onTransportError: ({ nome }) => registrarEventoSync(db, {
+                  correlationId,
+                  idLocal: idLancamentoFinal || idComp,
+                  evento: 'http_transport_error',
+                  usuarioId,
+                  metodo: 'POST',
+                  rota: '/comprovantes/upload',
+                  codigoErro: normalizarCodigoDiagnostico(nome),
+                  mensagemTecnica: 'FALHA_DE_TRANSPORTE',
+                }),
+              }
             );
 
             await atualizarStatusComprovante(db, idComp, 'SINCRONIZADO', caminhoRemoto);
@@ -287,7 +488,7 @@ export async function sincronizarOperacoes(usuarioId) {
             throw new Error('O comprovante local não possui arquivo nem caminho remoto.');
           }
         } else if (item.entidade === 'transacoes') {
-          const idLocal = dados.idLocal || dados.id;
+          etapa = 'preparar_transacao';
 
           let idCatFinal = dados.idCategoria;
           if (idCatFinal && String(idCatFinal).startsWith('local_')) {
@@ -328,11 +529,33 @@ export async function sincronizarOperacoes(usuarioId) {
               const sessaoAntesDoUpload = await validarSessaoUsuario(usuarioId);
               if (!sessaoAntesDoUpload.valido) throw erroUsuarioDivergente();
               await atualizarStatusComprovante(db, idComp, 'ENVIANDO');
+              etapa = 'http_upload_comprovante';
               caminhoRemoto = await enviarComprovante({
                 uri: compLocal.uri_local,
                 name: compLocal.nome_arquivo,
                 mimeType: compLocal.mime_type,
-              }, null, usuarioId);
+              }, null, usuarioId, {
+                correlationId,
+                onHttpResponse: ({ statusHttp, metodo, rota }) => registrarEventoSync(db, {
+                  correlationId,
+                  idLocal,
+                  evento: 'http_response',
+                  usuarioId,
+                  statusHttp,
+                  metodo,
+                  rota,
+                }),
+                onTransportError: ({ nome }) => registrarEventoSync(db, {
+                  correlationId,
+                  idLocal,
+                  evento: 'http_transport_error',
+                  usuarioId,
+                  metodo: 'POST',
+                  rota: '/comprovantes/upload',
+                  codigoErro: normalizarCodigoDiagnostico(nome),
+                  mensagemTecnica: 'FALHA_DE_TRANSPORTE',
+                }),
+              });
               await atualizarStatusComprovante(db, idComp, 'ENVIADO_PENDENTE', caminhoRemoto);
             }
 
@@ -366,7 +589,38 @@ export async function sincronizarOperacoes(usuarioId) {
 
           const sessaoAntesDoEnvio = await validarSessaoUsuario(usuarioId);
           if (!sessaoAntesDoEnvio.valido) throw erroUsuarioDivergente();
-          const resposta = await registrarTransacao(payloadEnvio);
+          etapa = 'http_registrar_transacao';
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'http_request_started',
+            usuarioId,
+            metodo: 'POST',
+            rota: '/financeiro/transacoes',
+          });
+          const resposta = await registrarTransacao(payloadEnvio, {
+            correlationId,
+            onHttpResponse: ({ statusHttp, metodo, rota }) => registrarEventoSync(db, {
+              correlationId,
+              idLocal,
+              evento: 'http_response',
+              usuarioId,
+              statusHttp,
+              metodo,
+              rota,
+            }),
+            onTransportError: ({ nome }) => registrarEventoSync(db, {
+              correlationId,
+              idLocal,
+              evento: 'http_transport_error',
+              usuarioId,
+              metodo: 'POST',
+              rota: '/financeiro/transacoes',
+              codigoErro: normalizarCodigoDiagnostico(nome),
+              mensagemTecnica: 'FALHA_DE_TRANSPORTE',
+            }),
+          });
+          etapa = 'validar_confirmacao_remota';
           if (!resposta?.sucesso) {
             throw new Error(resposta?.mensagem || 'O backend não confirmou a persistência da transação.');
           }
@@ -374,7 +628,15 @@ export async function sincronizarOperacoes(usuarioId) {
           if (!idRemoto) {
             throw new Error('O backend confirmou a requisição sem retornar o identificador remoto da transação.');
           }
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'remote_confirmation',
+            usuarioId,
+            detalhes: { idRemoto },
+          });
 
+          etapa = 'persistir_confirmacao_local';
           for (const anexoItem of anexosLocais) {
             const idComp = anexoItem.id || anexoItem.idComprovante;
             const compLocal = await obterComprovanteLocal(db, idComp);
@@ -405,7 +667,15 @@ export async function sincronizarOperacoes(usuarioId) {
           });
           await salvarDadoLocal(db, usuarioId, chaveColecao, colecaoAtualizada);
 
+          etapa = 'remover_operacao_fila';
           await removerOperacaoSync(db, item.id);
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'queue_item_removed',
+            usuarioId,
+            detalhes: { idRemoto },
+          });
           processadas++;
         } else if (item.entidade === 'veiculos') {
           if (item.operacao === 'CRIAR') {
@@ -538,7 +808,18 @@ export async function sincronizarOperacoes(usuarioId) {
         const statusHttp = Number.isInteger(erroOperacao?.status) ? erroOperacao.status : null;
         const codigoErro = erroOperacao?.codigo;
         const ehErroRede = /conexão|internet|network|timeout|failed|econnrefused/i.test(mensagemErro);
-        const idLocal = dados?.idLocal || dados?.id;
+        if (item.entidade === 'transacoes') {
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'sync_attempt_error',
+            usuarioId: item.usuario_id,
+            statusHttp,
+            codigoErro: codigoErro || erroOperacao?.nomeCausaTecnica || erroOperacao?.name,
+            mensagemTecnica: mensagemTecnicaDiagnostico(erroOperacao),
+            detalhes: { etapa },
+          });
+        }
         const atualizarEstadoTransacao = async (statusSync) => {
           if (item.entidade === 'transacoes' && idLocal) {
             await atualizarStatusTransacaoLocal(db, idLocal, statusSync, null, mensagemErro);
@@ -548,6 +829,13 @@ export async function sincronizarOperacoes(usuarioId) {
         if (statusHttp === 401 || codigoErro === 'USUARIO_DIVERGENTE') {
           await marcarOperacaoPendente(db, item.id, mensagemErro);
           await atualizarEstadoTransacao('AGUARDANDO_AUTENTICACAO');
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'queue_status_updated',
+            usuarioId: item.usuario_id,
+            detalhes: { statusFila: 'PENDENTE', estadoTransacao: 'AGUARDANDO_AUTENTICACAO' },
+          });
           if (item.entidade === 'comprovantes') {
             const idComp = dados?.id || dados?.idComprovante;
             if (idComp) {
@@ -564,6 +852,13 @@ export async function sincronizarOperacoes(usuarioId) {
         ) {
           await marcarOperacaoPendente(db, item.id, mensagemErro);
           await atualizarEstadoTransacao('AGUARDANDO_REENVIO');
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'queue_status_updated',
+            usuarioId: item.usuario_id,
+            detalhes: { statusFila: 'PENDENTE', estadoTransacao: 'AGUARDANDO_REENVIO' },
+          });
           if (item.entidade === 'comprovantes') {
             const idComp = dados?.id || dados?.idComprovante;
             if (idComp) {
@@ -576,6 +871,16 @@ export async function sincronizarOperacoes(usuarioId) {
             /inválid|obrigatór|não permitid|400|403|422/i.test(mensagemErro);
           await marcarOperacaoFalha(db, item.id, mensagemErro, ehDefinitivo);
           await atualizarEstadoTransacao('FALHA_SYNC');
+          await registrarEventoSync(db, {
+            correlationId,
+            idLocal,
+            evento: 'queue_status_updated',
+            usuarioId: item.usuario_id,
+            detalhes: {
+              statusFila: ehDefinitivo ? 'FALHA_DEFINITIVA' : 'FALHA',
+              estadoTransacao: 'FALHA_SYNC',
+            },
+          });
           if (item.entidade === 'comprovantes') {
             const idComp = dados?.id || dados?.idComprovante;
             if (idComp) {
@@ -619,7 +924,7 @@ export function iniciarMonitorConectividade(onSyncConcluido) {
           if (monitorTimer) clearTimeout(monitorTimer);
           monitorTimer = setTimeout(async () => {
             try {
-              const resultado = await sincronizarOperacoesDaSessaoAtual();
+              const resultado = await sincronizarOperacoesDaSessaoAtual('network_reconnect');
               if (resultado?.processadas > 0 && typeof onSyncConcluido === 'function') {
                 onSyncConcluido(resultado);
               }

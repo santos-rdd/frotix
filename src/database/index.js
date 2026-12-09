@@ -51,3 +51,4 @@ export * from './repositories/dadosLocaisRepository.js';
 export * from './repositories/comprovantesRepository.js';
 export * from './repositories/transacoesRepository.js';
 export * from './repositories/posicoesGpsRepository.js';
+export * from './repositories/syncDiagnosticsRepository.js';

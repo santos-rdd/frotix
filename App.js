@@ -43,6 +43,7 @@ import {
   recuperarOperacoesInterrompidas,
   sincronizarOperacoesDaSessaoAtual,
 } from './src/services/syncService.js';
+import { exportarDiagnosticosSync } from './src/services/syncDiagnostics.js';
 import { podeAcessarTela } from './src/navigation/permissions.js';
 
 const Stack = createNativeStackNavigator();
@@ -192,6 +193,7 @@ export default function App() {
   const [fontesCarregadas, erroFontes] = useFonts(FONTES_ROBOTO);
   const recoveryUrlPendente = useRef(null);
   const recoveryUrlProcessada = useRef(null);
+  const diagnosticoUrlProcessado = useRef(null);
   const sessaoPendente = useRef(null);
   const loginPendente = useRef(false);
   const restauracaoEmAndamento = useRef(false);
@@ -242,6 +244,19 @@ export default function App() {
       index: 0,
       routes: [{ name: 'ResetPassword', params }],
     }));
+  };
+
+  const exportarDiagnosticosPorUrl = (url) => {
+    if (!url || !/^frotix:\/\/diagnostics\/export(?:[?#]|$)/i.test(url)) return false;
+    if (diagnosticoUrlProcessado.current === url) return true;
+    diagnosticoUrlProcessado.current = url;
+    exportarDiagnosticosSync().catch((error) => {
+      Alert.alert(
+        'Não foi possível exportar',
+        error?.message || 'Os diagnósticos continuam salvos no dispositivo.'
+      );
+    });
+    return true;
   };
 
   const abrirLogin = () => {
@@ -309,11 +324,12 @@ export default function App() {
 
       const rotaAtual = navigationRef.getCurrentRoute();
       if (!navigationRef.isReady() || !rotaAtual || ROTAS_PUBLICAS.has(rotaAtual.name)) return;
-      if (!podeAplicarRestauracaoAutomatica()) return;
 
-      sincronizarOperacoesDaSessaoAtual().catch((erro) => {
+      sincronizarOperacoesDaSessaoAtual('app_foreground').catch((erro) => {
         console.error('Não foi possível sincronizar operações ao retornar ao aplicativo:', erro);
       });
+      if (!podeAplicarRestauracaoAutomatica()) return;
+
       navigationRef.dispatch(CommonActions.reset({
         index: 0,
         routes: [{ name: 'Home' }],
@@ -328,13 +344,15 @@ export default function App() {
     let ativa = true;
     ExpoLinking.getInitialURL()
       .then((url) => {
-        if (ativa) abrirRecuperacaoPorUrl(url);
+        if (!ativa || exportarDiagnosticosPorUrl(url)) return;
+        abrirRecuperacaoPorUrl(url);
       })
       .catch((error) => {
         console.warn('Não foi possível ler o link inicial:', error?.message);
       });
 
     const subscription = ExpoLinking.addEventListener('url', ({ url }) => {
+      if (exportarDiagnosticosPorUrl(url)) return;
       abrirRecuperacaoPorUrl(url);
     });
 
